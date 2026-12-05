@@ -1,7 +1,9 @@
 package com.pocketkeyboard
 
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -27,6 +29,10 @@ class MainActivity : ComponentActivity() {
             PocketKeyboardTheme {
                 MainScreen(viewModel = viewModel)
             }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window?.decorView?.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER)
         }
     }
 

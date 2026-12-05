@@ -24,6 +24,21 @@ interface HidOutputBackend {
     fun close()
 }
 
+private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+private fun formatHexPrintfFd3(report: ByteArray, sb: StringBuilder): String {
+    sb.setLength(0)
+    sb.append("printf '")
+    for (i in report.indices) {
+        val b = report[i].toInt() and 0xFF
+        sb.append("\\x")
+        sb.append(HEX_DIGITS[b ushr 4])
+        sb.append(HEX_DIGITS[b and 0x0F])
+    }
+    sb.append("' >&3\n")
+    return sb.toString()
+}
+
 private class UsbHidNodeWriter(private val path: String) {
     @Volatile
     private var directStream: FileOutputStream? = try {
@@ -34,13 +49,21 @@ private class UsbHidNodeWriter(private val path: String) {
 
     private var suProcess: Process? = null
     private var suStream: DataOutputStream? = null
+    private val hexCmdBuilder = StringBuilder(64)
 
     init {
         if (directStream == null) {
-            val proc = Runtime.getRuntime().exec("su")
-            suProcess = proc
-            suStream = DataOutputStream(proc.outputStream)
+            startSuPipe()
         }
+    }
+
+    private fun startSuPipe() {
+        val proc = Runtime.getRuntime().exec("su")
+        val os = DataOutputStream(proc.outputStream)
+        os.writeBytes("exec 3>\"$path\"\n")
+        os.flush()
+        suProcess = proc
+        suStream = os
     }
 
     val isDirect: Boolean
@@ -57,17 +80,14 @@ private class UsbHidNodeWriter(private val path: String) {
                 try { direct.close() } catch (_: Exception) { }
                 directStream = null
                 try {
-                    val proc = Runtime.getRuntime().exec("su")
-                    suProcess = proc
-                    suStream = DataOutputStream(proc.outputStream)
+                    startSuPipe()
                 } catch (_: Exception) { }
             }
         }
 
         val suOs = suStream ?: return
         try {
-            val hex = report.joinToString("") { "\\x%02x".format(it) }
-            suOs.writeBytes("printf '${hex}' > $path\n")
+            suOs.writeBytes(formatHexPrintfFd3(report, hexCmdBuilder))
             suOs.flush()
         } catch (_: Exception) { }
     }
@@ -80,7 +100,7 @@ private class UsbHidNodeWriter(private val path: String) {
 
         try {
             suStream?.apply {
-                writeBytes("exit\n")
+                writeBytes("exec 3>&-\nexit\n")
                 flush()
                 close()
             }
@@ -99,7 +119,11 @@ private class UsbHidOutputBackend(
 ) : HidOutputBackend {
 
     private val kbdSuProcess: Process = Runtime.getRuntime().exec("su")
-    private val kbdSuStream: DataOutputStream = DataOutputStream(kbdSuProcess.outputStream)
+    private val kbdSuStream: DataOutputStream = DataOutputStream(kbdSuProcess.outputStream).apply {
+        writeBytes("exec 3>\"$kbdDevicePath\"\n")
+        flush()
+    }
+    private val kbdHexBuilder = StringBuilder(48)
     private val kbdWriteLock = Any()
 
     private val mouseWriter: UsbHidNodeWriter? = try {
@@ -131,16 +155,18 @@ private class UsbHidOutputBackend(
         get() = tabletWriter != null
 
     override val mousePollIntervalMs: Long
-        get() = if (mouseWriter?.isDirect == true) 4L else 14L
+        get() = if (mouseWriter?.isDirect == true) 1L else 2L
+
+    override val gamepadPollIntervalMs: Long
+        get() = if (gamepadWriter?.isDirect == true) 2L else 4L
 
     override val tabletPollIntervalMs: Long
-        get() = if (tabletWriter?.isDirect == true) 4L else 14L
+        get() = if (tabletWriter?.isDirect == true) 1L else 2L
 
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> {
         return synchronized(kbdWriteLock) {
             try {
-                val hex = report.joinToString("") { "\\x%02x".format(it) }
-                kbdSuStream.writeBytes("printf '${hex}' > $kbdDevicePath\n")
+                kbdSuStream.writeBytes(formatHexPrintfFd3(report, kbdHexBuilder))
                 kbdSuStream.flush()
                 Result.success(Unit)
             } catch (e: Exception) {
@@ -165,7 +191,7 @@ private class UsbHidOutputBackend(
         try {
             synchronized(kbdWriteLock) {
                 kbdSuStream.apply {
-                    writeBytes("exit\n")
+                    writeBytes("exec 3>&-\nexit\n")
                     flush()
                     close()
                 }
@@ -216,9 +242,9 @@ private class UsbBridgeOutputBackend(
     override val mouseAvailable: Boolean = true
     override val gamepadAvailable: Boolean = true
     override val tabletAvailable: Boolean = true
-    override val mousePollIntervalMs: Long = 4L
-    override val gamepadPollIntervalMs: Long = 4L
-    override val tabletPollIntervalMs: Long = 4L
+    override val mousePollIntervalMs: Long = 1L
+    override val gamepadPollIntervalMs: Long = 2L
+    override val tabletPollIntervalMs: Long = 1L
 
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> = sendKbd(report)
 

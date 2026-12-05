@@ -41,6 +41,9 @@ import com.pocketkeyboard.viewmodel.FourKeyCatalog
 import com.pocketkeyboard.viewmodel.TabletAspectMode
 import com.pocketkeyboard.viewmodel.TabletButtonPosition
 import com.pocketkeyboard.viewmodel.TabletInputMode
+import com.pocketkeyboard.viewmodel.TabletShortcut
+import com.pocketkeyboard.viewmodel.TabletShortcutCatalog
+import com.pocketkeyboard.viewmodel.TabletShortcutSide
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -57,8 +60,14 @@ fun SettingsScreen(
     tabletInputMode: TabletInputMode,
     tabletAreaScale: Float,
     tabletAspectMode: TabletAspectMode,
+    tabletCustomWidth: Float,
+    tabletCustomHeight: Float,
     showTabletButtons: Boolean,
     tabletButtonPosition: TabletButtonPosition,
+    showTabletShortcuts: Boolean,
+    tabletShortcutCount: Int,
+    tabletShortcutSide: TabletShortcutSide,
+    tabletShortcuts: List<TabletShortcut>,
     fourKeyBindings: List<FourKeyBinding>,
     fourKeyHaptics: Boolean,
     fourKeyShowKeyNames: Boolean,
@@ -70,8 +79,16 @@ fun SettingsScreen(
     onSelectTabletInputMode: (TabletInputMode) -> Unit,
     onTabletAreaScaleChange: (Float) -> Unit,
     onSelectTabletAspectMode: (TabletAspectMode) -> Unit,
+    onTabletCustomWidthChange: (Float) -> Unit,
+    onTabletCustomHeightChange: (Float) -> Unit,
+    onResetTabletArea: () -> Unit,
     onToggleShowTabletButtons: (Boolean) -> Unit,
     onSelectTabletButtonPosition: (TabletButtonPosition) -> Unit,
+    onToggleShowTabletShortcuts: (Boolean) -> Unit,
+    onSelectTabletShortcutCount: (Int) -> Unit,
+    onSelectTabletShortcutSide: (TabletShortcutSide) -> Unit,
+    onSetTabletShortcut: (slotIndex: Int, TabletShortcut) -> Unit,
+    onApplyTabletShortcutPreset: (List<TabletShortcut>) -> Unit,
     onSetFourKeyBinding: (laneIndex: Int, FourKeyBinding) -> Unit,
     onApplyFourKeyPreset: (List<FourKeyBinding>) -> Unit,
     onToggleFourKeyHaptics: (Boolean) -> Unit,
@@ -80,6 +97,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     var editingLaneIndex by remember { mutableStateOf<Int?>(null) }
+    var editingShortcutSlot by remember { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = modifier
@@ -236,7 +254,7 @@ fun SettingsScreen(
                 HorizontalDivider()
 
                 Text(
-                    text = "Active Aspect Ratio",
+                    text = "Work Area Ratio",
                     style = MaterialTheme.typography.bodyLarge
                 )
                 FlowRow(
@@ -252,6 +270,32 @@ fun SettingsScreen(
                     }
                 }
 
+                if (tabletAspectMode != TabletAspectMode.CUSTOM) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Work Area Size",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "${(tabletAreaScale * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = tabletAreaScale,
+                            onValueChange = onTabletAreaScaleChange,
+                            valueRange = 0.25f..1.0f,
+                            steps = 14
+                        )
+                    }
+                }
+
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -259,21 +303,60 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Active Area Size",
+                            text = "Custom Area Width (overrides ratio)",
                             style = MaterialTheme.typography.bodyLarge
                         )
                         Text(
-                            text = "${(tabletAreaScale * 100).roundToInt()}%",
+                            text = "${(tabletCustomWidth * 100).roundToInt()}%",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Slider(
-                        value = tabletAreaScale,
-                        onValueChange = onTabletAreaScaleChange,
-                        valueRange = 0.35f..1.0f,
-                        steps = 12
+                        value = tabletCustomWidth,
+                        onValueChange = onTabletCustomWidthChange,
+                        valueRange = 0.20f..1.0f
                     )
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Custom Area Height (overrides ratio)",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "${(tabletCustomHeight * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = tabletCustomHeight,
+                        onValueChange = onTabletCustomHeightChange,
+                        valueRange = 0.20f..1.0f
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Tip: Tap Area in Tablet mode to freely drag & resize corners on screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(onClick = onResetTabletArea) {
+                        Text("Reset Area")
+                    }
                 }
 
                 HorizontalDivider()
@@ -323,6 +406,123 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Landscape Custom Shortcuts",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Shows 1–6 custom shortcut buttons on the side in landscape mode only",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = showTabletShortcuts,
+                        onCheckedChange = onToggleShowTabletShortcuts
+                    )
+                }
+
+                Text(
+                    text = "Shortcut Side",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TabletShortcutSide.entries.forEach { side ->
+                        FilterChip(
+                            selected = tabletShortcutSide == side,
+                            onClick = { onSelectTabletShortcutSide(side) },
+                            enabled = showTabletShortcuts,
+                            label = { Text(side.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = tabletShortcutSide.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "Number of Shortcuts",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (count in 1..6) {
+                        FilterChip(
+                            selected = tabletShortcutCount == count,
+                            onClick = { onSelectTabletShortcutCount(count) },
+                            enabled = showTabletShortcuts,
+                            label = { Text(count.toString()) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Assigned Shortcuts (tap slot to customize)",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (idx in 0 until tabletShortcutCount.coerceIn(1, 6)) {
+                        val binding = tabletShortcuts.getOrNull(idx)
+                            ?: TabletShortcutCatalog.DEFAULT_SHORTCUTS[idx]
+                        OutlinedButton(
+                            onClick = { editingShortcutSlot = idx },
+                            enabled = showTabletShortcuts
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "S${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = binding.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Shortcut Presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TabletShortcutCatalog.PRESETS.forEach { (presetName, presetList) ->
+                        val isSelected = tabletShortcuts.map { it.id } == presetList.map { it.id }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onApplyTabletShortcutPreset(presetList) },
+                            enabled = showTabletShortcuts,
+                            label = { Text(presetName) }
+                        )
+                    }
+                }
             }
         }
 
@@ -576,6 +776,44 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { editingLaneIndex = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val shortcutSlot = editingShortcutSlot
+    if (shortcutSlot != null) {
+        val currentShortcut = tabletShortcuts.getOrNull(shortcutSlot)
+        AlertDialog(
+            onDismissRequest = { editingShortcutSlot = null },
+            title = { Text("Assign Shortcut S${shortcutSlot + 1}") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TabletShortcutCatalog.ALL_SHORTCUTS.forEach { option ->
+                            FilterChip(
+                                selected = currentShortcut?.id == option.id,
+                                onClick = {
+                                    onSetTabletShortcut(shortcutSlot, option)
+                                    editingShortcutSlot = null
+                                },
+                                label = { Text(option.label) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { editingShortcutSlot = null }) {
                     Text("Cancel")
                 }
             }

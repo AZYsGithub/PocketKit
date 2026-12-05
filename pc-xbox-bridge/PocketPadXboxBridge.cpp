@@ -515,68 +515,7 @@ public:
         releaseAll();
     }
 
-    void queueMouseReport(const BYTE payload[4]) {
-        if (hasPendingTablet_) {
-            flushPendingPointer();
-        }
-        const BYTE buttons = payload[0];
-        const int32_t dx = static_cast<int32_t>(static_cast<int8_t>(payload[1]));
-        const int32_t dy = static_cast<int32_t>(static_cast<int8_t>(payload[2]));
-        const int32_t wheel = static_cast<int32_t>(static_cast<int8_t>(payload[3]));
-
-        if (hasPendingMouse_ && pendingMouseButtons_ == buttons) {
-            pendingMouseDx_ += dx;
-            pendingMouseDy_ += dy;
-            pendingMouseWheel_ += wheel;
-        } else {
-            if (hasPendingMouse_) {
-                flushPendingPointer();
-            }
-            pendingMouseButtons_ = buttons;
-            pendingMouseDx_ = dx;
-            pendingMouseDy_ = dy;
-            pendingMouseWheel_ = wheel;
-            hasPendingMouse_ = true;
-        }
-    }
-
-    void queueTabletReport(const BYTE payload[5]) {
-        if (hasPendingMouse_) {
-            flushPendingPointer();
-        }
-        const BYTE buttons = payload[0];
-        const uint16_t rawX = static_cast<uint16_t>(payload[1]) |
-                              (static_cast<uint16_t>(payload[2]) << 8);
-        const uint16_t rawY = static_cast<uint16_t>(payload[3]) |
-                              (static_cast<uint16_t>(payload[4]) << 8);
-
-        if (hasPendingTablet_ && pendingTabletButtons_ == buttons) {
-            pendingTabletX_ = rawX;
-            pendingTabletY_ = rawY;
-        } else {
-            if (hasPendingTablet_) {
-                flushPendingPointer();
-            }
-            pendingTabletButtons_ = buttons;
-            pendingTabletX_ = rawX;
-            pendingTabletY_ = rawY;
-            hasPendingTablet_ = true;
-        }
-    }
-
-    void flushPendingPointer() {
-        if (hasPendingMouse_) {
-            hasPendingMouse_ = false;
-            applyMouseValues(pendingMouseButtons_, pendingMouseDx_, pendingMouseDy_, pendingMouseWheel_);
-        }
-        if (hasPendingTablet_) {
-            hasPendingTablet_ = false;
-            applyTabletValues(pendingTabletButtons_, pendingTabletX_, pendingTabletY_);
-        }
-    }
-
     void applyMouseReport(const BYTE payload[4]) {
-        flushPendingPointer();
         const BYTE buttons = payload[0];
         const int32_t dx = static_cast<int32_t>(static_cast<int8_t>(payload[1]));
         const int32_t dy = static_cast<int32_t>(static_cast<int8_t>(payload[2]));
@@ -585,7 +524,6 @@ public:
     }
 
     void applyTabletReport(const BYTE payload[5]) {
-        flushPendingPointer();
         const BYTE buttons = payload[0];
         const uint16_t rawX = static_cast<uint16_t>(payload[1]) |
                               (static_cast<uint16_t>(payload[2]) << 8);
@@ -595,7 +533,6 @@ public:
     }
 
     void applyKeyboardReport(const BYTE payload[8]) {
-        flushPendingPointer();
         const BYTE newMods = payload[0];
         std::array<BYTE, 6> newKeys{};
         std::memcpy(newKeys.data(), &payload[2], 6);
@@ -656,8 +593,6 @@ public:
     }
 
     void releaseAll() {
-        hasPendingMouse_ = false;
-        hasPendingTablet_ = false;
         hasLastTablet_ = false;
         const BYTE zeroMouse[4]{};
         const BYTE zeroKbd[8]{};
@@ -764,15 +699,6 @@ private:
     BYTE prevMouseButtons_ = 0;
     BYTE prevMods_ = 0;
     std::array<BYTE, 6> prevKeys_{};
-    bool hasPendingMouse_ = false;
-    BYTE pendingMouseButtons_ = 0;
-    int32_t pendingMouseDx_ = 0;
-    int32_t pendingMouseDy_ = 0;
-    int32_t pendingMouseWheel_ = 0;
-    bool hasPendingTablet_ = false;
-    BYTE pendingTabletButtons_ = 0;
-    uint16_t pendingTabletX_ = 0;
-    uint16_t pendingTabletY_ = 0;
     bool hasLastTablet_ = false;
     LONG lastTabletAbsX_ = 0;
     LONG lastTabletAbsY_ = 0;
@@ -1151,7 +1077,7 @@ static void dispatchV2Payload(
 
         case V2_TYPE_MOUSE:
             if (len >= 4) {
-                injector.queueMouseReport(payload);
+                injector.applyMouseReport(payload);
             }
             break;
 
@@ -1163,7 +1089,7 @@ static void dispatchV2Payload(
 
         case V2_TYPE_TABLET:
             if (len >= 5) {
-                injector.queueTabletReport(payload);
+                injector.applyTabletReport(payload);
             }
             break;
 
@@ -1422,7 +1348,6 @@ static void runUdpBridgeSession(
                     offset += fsize;
                 }
             }
-            injector.flushPendingPointer();
             if (fatalErr) break;
         }
 
@@ -1750,7 +1675,6 @@ static void runTcpBridgeSession(
         if (pos > 0) {
             streamBuf.erase(streamBuf.begin(), streamBuf.begin() + pos);
         }
-        injector.flushPendingPointer();
     };
 
     drainStream();

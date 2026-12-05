@@ -53,14 +53,106 @@ enum class TabletInputMode(val label: String, val description: String) {
 
 enum class TabletAspectMode(val label: String, val ratio: Float?) {
     FULL("Full Pad", null),
-    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_1_1("1:1", 1f),
+    RATIO_4_3("4:3", 4f / 3f),
     RATIO_16_10("16:10", 16f / 10f),
-    RATIO_4_3("4:3", 4f / 3f)
+    RATIO_16_9("16:9", 16f / 9f),
+    CUSTOM("Custom", null)
 }
 
 enum class TabletButtonPosition(val label: String, val description: String) {
     BOTTOM("Bottom", "Places Left and Right click buttons horizontally below the tablet area"),
     LEFT("Left", "Places Left and Right click buttons vertically along the left side for left-thumb clicking")
+}
+
+enum class TabletShortcutSide(val label: String, val description: String) {
+    LEFT("Left Side", "Shows 1–6 custom shortcuts along the left edge in landscape mode"),
+    RIGHT("Right Side", "Shows 1–6 custom shortcuts along the right edge in landscape mode")
+}
+
+data class TabletShortcut(
+    val id: String,
+    val label: String,
+    val modifiers: Int = HidKeyMap.MOD_NONE,
+    val hidKeyCode: Int = HidKeyMap.KEY_NONE,
+    val mouseButtonMask: Int = 0
+)
+
+object TabletShortcutCatalog {
+    private val TOOL_SHORTCUTS = listOf(
+        TabletShortcut("CTRL_Z", "Undo", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_Z),
+        TabletShortcut("CTRL_Y", "Redo", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_Y),
+        TabletShortcut("CTRL_SHIFT_Z", "Redo+", HidKeyMap.MOD_LCTRL or HidKeyMap.MOD_LSHIFT, HidKeyMap.KEY_Z),
+        TabletShortcut("CTRL_S", "Save", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_S),
+        TabletShortcut("CTRL_C", "Copy", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_C),
+        TabletShortcut("CTRL_V", "Paste", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_V),
+        TabletShortcut("CTRL_X", "Cut", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_X),
+        TabletShortcut("CTRL_A", "Sel All", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_A),
+        TabletShortcut("CTRL_D", "Desel", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_D),
+        TabletShortcut("CTRL_PLUS", "Zoom+", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_EQUAL),
+        TabletShortcut("CTRL_MINUS", "Zoom-", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_MINUS),
+        TabletShortcut("CTRL_0", "Fit", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_0),
+        TabletShortcut("KEY_SPACE", "Pan", HidKeyMap.MOD_NONE, HidKeyMap.KEY_SPACE),
+        TabletShortcut("KEY_B", "Brush", HidKeyMap.MOD_NONE, HidKeyMap.KEY_B),
+        TabletShortcut("KEY_E", "Eraser", HidKeyMap.MOD_NONE, HidKeyMap.KEY_E),
+        TabletShortcut("KEY_I", "Picker", HidKeyMap.MOD_NONE, HidKeyMap.KEY_I),
+        TabletShortcut("KEY_L", "Lasso", HidKeyMap.MOD_NONE, HidKeyMap.KEY_L),
+        TabletShortcut("KEY_G", "Fill", HidKeyMap.MOD_NONE, HidKeyMap.KEY_G),
+        TabletShortcut("KEY_V", "Move", HidKeyMap.MOD_NONE, HidKeyMap.KEY_V),
+        TabletShortcut("KEY_M", "Marquee", HidKeyMap.MOD_NONE, HidKeyMap.KEY_M),
+        TabletShortcut("KEY_LEFTBRACE", "Size -", HidKeyMap.MOD_NONE, HidKeyMap.KEY_LEFTBRACE),
+        TabletShortcut("KEY_RIGHTBRACE", "Size +", HidKeyMap.MOD_NONE, HidKeyMap.KEY_RIGHTBRACE),
+        TabletShortcut("KEY_Z", "Z", HidKeyMap.MOD_NONE, HidKeyMap.KEY_Z),
+        TabletShortcut("KEY_X", "X", HidKeyMap.MOD_NONE, HidKeyMap.KEY_X),
+        TabletShortcut("KEY_ESC", "Esc", HidKeyMap.MOD_NONE, HidKeyMap.KEY_ESC),
+        TabletShortcut("KEY_TAB", "Tab", HidKeyMap.MOD_NONE, HidKeyMap.KEY_TAB),
+        TabletShortcut("KEY_ENTER", "Enter", HidKeyMap.MOD_NONE, HidKeyMap.KEY_ENTER),
+        TabletShortcut("KEY_BACKSPACE", "Bksp", HidKeyMap.MOD_NONE, HidKeyMap.KEY_BACKSPACE),
+        TabletShortcut("KEY_DELETE", "Del", HidKeyMap.MOD_NONE, HidKeyMap.KEY_DELETE),
+        TabletShortcut("MOD_LSHIFT", "Shift", HidKeyMap.MOD_LSHIFT, HidKeyMap.KEY_NONE),
+        TabletShortcut("MOD_LCTRL", "Ctrl", HidKeyMap.MOD_LCTRL, HidKeyMap.KEY_NONE),
+        TabletShortcut("MOD_LALT", "Alt", HidKeyMap.MOD_LALT, HidKeyMap.KEY_NONE),
+        TabletShortcut("MOUSE_LEFT", "L-Click", mouseButtonMask = HidReportSender.MOUSE_LEFT),
+        TabletShortcut("MOUSE_RIGHT", "R-Click", mouseButtonMask = HidReportSender.MOUSE_RIGHT),
+        TabletShortcut("MOUSE_MIDDLE", "M-Click", mouseButtonMask = HidReportSender.MOUSE_MIDDLE)
+    )
+
+    val ALL_SHORTCUTS: List<TabletShortcut> = buildList {
+        addAll(TOOL_SHORTCUTS)
+        val existingIds = TOOL_SHORTCUTS.mapTo(HashSet()) { it.id }
+        for (c in 'A'..'Z') {
+            val id = "KEY_$c"
+            if (id !in existingIds) {
+                add(TabletShortcut(id, c.toString(), HidKeyMap.MOD_NONE, HidKeyMap.KEY_A + (c - 'A')))
+            }
+        }
+        for (c in '1'..'9') {
+            add(TabletShortcut("KEY_$c", c.toString(), HidKeyMap.MOD_NONE, HidKeyMap.KEY_1 + (c - '1')))
+        }
+        add(TabletShortcut("KEY_0", "0", HidKeyMap.MOD_NONE, HidKeyMap.KEY_0))
+        for (f in 1..12) {
+            add(TabletShortcut("KEY_F$f", "F$f", HidKeyMap.MOD_NONE, HidKeyMap.KEY_F1 + (f - 1)))
+        }
+    }
+
+    private val BY_ID: Map<String, TabletShortcut> = ALL_SHORTCUTS.associateBy { it.id }
+
+    fun findById(id: String?): TabletShortcut? = id?.let { BY_ID[it] }
+
+    val DEFAULT_SHORTCUTS: List<TabletShortcut> = listOf(
+        findById("CTRL_Z")!!,
+        findById("CTRL_Y")!!,
+        findById("KEY_SPACE")!!,
+        findById("KEY_B")!!,
+        findById("KEY_E")!!,
+        findById("MOD_LSHIFT")!!
+    )
+
+    val PRESETS: List<Pair<String, List<TabletShortcut>>> = listOf(
+        "Drawing" to DEFAULT_SHORTCUTS,
+        "Brush Size" to listOf("CTRL_Z", "CTRL_Y", "KEY_LEFTBRACE", "KEY_RIGHTBRACE", "KEY_I", "KEY_SPACE").map { findById(it)!! },
+        "osu!" to listOf("KEY_Z", "KEY_X", "KEY_ESC", "KEY_TAB", "MOUSE_LEFT", "MOUSE_RIGHT").map { findById(it)!! }
+    )
 }
 
 enum class FocusUnlockKey(val label: String, val shortHint: String, val description: String) {
@@ -247,7 +339,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     val tabletInputMode: StateFlow<TabletInputMode> = _tabletInputMode.asStateFlow()
 
     private val _tabletAreaScale = MutableStateFlow(
-        prefs.getFloat("tablet_area_scale", 1.0f).coerceIn(0.35f, 1.0f)
+        prefs.getFloat("tablet_area_scale", 1.0f).coerceIn(0.25f, 1.0f)
     )
     val tabletAreaScale: StateFlow<Float> = _tabletAreaScale.asStateFlow()
 
@@ -257,6 +349,26 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         } ?: TabletAspectMode.FULL
     )
     val tabletAspectMode: StateFlow<TabletAspectMode> = _tabletAspectMode.asStateFlow()
+
+    private val _tabletCustomWidth = MutableStateFlow(
+        prefs.getFloat("tablet_custom_width", 0.85f).coerceIn(0.20f, 1.0f)
+    )
+    val tabletCustomWidth: StateFlow<Float> = _tabletCustomWidth.asStateFlow()
+
+    private val _tabletCustomHeight = MutableStateFlow(
+        prefs.getFloat("tablet_custom_height", 0.85f).coerceIn(0.20f, 1.0f)
+    )
+    val tabletCustomHeight: StateFlow<Float> = _tabletCustomHeight.asStateFlow()
+
+    private val _tabletAreaOffsetX = MutableStateFlow(
+        prefs.getFloat("tablet_area_offset_x", 0.5f).coerceIn(0f, 1f)
+    )
+    val tabletAreaOffsetX: StateFlow<Float> = _tabletAreaOffsetX.asStateFlow()
+
+    private val _tabletAreaOffsetY = MutableStateFlow(
+        prefs.getFloat("tablet_area_offset_y", 0.5f).coerceIn(0f, 1f)
+    )
+    val tabletAreaOffsetY: StateFlow<Float> = _tabletAreaOffsetY.asStateFlow()
 
     private val _showTabletButtons = MutableStateFlow(
         prefs.getBoolean("show_tablet_buttons", true)
@@ -269,6 +381,32 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         } ?: TabletButtonPosition.BOTTOM
     )
     val tabletButtonPosition: StateFlow<TabletButtonPosition> = _tabletButtonPosition.asStateFlow()
+
+    // Landscape-only custom Tablet shortcuts (1-6 slots on left or right side)
+    private val _showTabletShortcuts = MutableStateFlow(
+        prefs.getBoolean("show_tablet_shortcuts", true)
+    )
+    val showTabletShortcuts: StateFlow<Boolean> = _showTabletShortcuts.asStateFlow()
+
+    private val _tabletShortcutCount = MutableStateFlow(
+        prefs.getInt("tablet_shortcut_count", 4).coerceIn(1, 6)
+    )
+    val tabletShortcutCount: StateFlow<Int> = _tabletShortcutCount.asStateFlow()
+
+    private val _tabletShortcutSide = MutableStateFlow(
+        prefs.getString("tablet_shortcut_side", null)?.let { name ->
+            TabletShortcutSide.entries.firstOrNull { it.name == name }
+        } ?: TabletShortcutSide.LEFT
+    )
+    val tabletShortcutSide: StateFlow<TabletShortcutSide> = _tabletShortcutSide.asStateFlow()
+
+    private val _tabletShortcuts = MutableStateFlow(
+        (0..5).map { idx ->
+            TabletShortcutCatalog.findById(prefs.getString("tablet_shortcut_$idx", null))
+                ?: TabletShortcutCatalog.DEFAULT_SHORTCUTS[idx]
+        }
+    )
+    val tabletShortcuts: StateFlow<List<TabletShortcut>> = _tabletShortcuts.asStateFlow()
 
     @Volatile
     var isLowLatencyTouchActive: Boolean = false
@@ -318,6 +456,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     private var currentModifiers: Int = 0
     private val heldNormalKeys = LinkedHashSet<Int>()
     private val fourKeyHeld = BooleanArray(4)
+    private val tabletShortcutHeld = BooleanArray(6)
 
     // Current mouse & tablet button bitmasks (bit0=Left, bit1=Right, bit2=Middle)
     private var currentMouseButtons: Int = 0
@@ -829,6 +968,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
             currentModifiers = 0
             heldNormalKeys.clear()
             fourKeyHeld.fill(false)
+            tabletShortcutHeld.fill(false)
         }
         currentMouseButtons = 0
         currentTabletButtons = 0
@@ -874,7 +1014,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setTabletAreaScale(scale: Float) {
-        val clamped = scale.coerceIn(0.35f, 1.0f)
+        val clamped = scale.coerceIn(0.25f, 1.0f)
         _tabletAreaScale.value = clamped
         prefs.edit().putFloat("tablet_area_scale", clamped).apply()
     }
@@ -882,6 +1022,71 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun setTabletAspectMode(mode: TabletAspectMode) {
         _tabletAspectMode.value = mode
         prefs.edit().putString("tablet_aspect_mode", mode.name).apply()
+    }
+
+    fun setTabletCustomWidth(width: Float) {
+        val clamped = width.coerceIn(0.20f, 1.0f)
+        _tabletCustomWidth.value = clamped
+        _tabletAspectMode.value = TabletAspectMode.CUSTOM
+        prefs.edit()
+            .putFloat("tablet_custom_width", clamped)
+            .putString("tablet_aspect_mode", TabletAspectMode.CUSTOM.name)
+            .apply()
+    }
+
+    fun setTabletCustomHeight(height: Float) {
+        val clamped = height.coerceIn(0.20f, 1.0f)
+        _tabletCustomHeight.value = clamped
+        _tabletAspectMode.value = TabletAspectMode.CUSTOM
+        prefs.edit()
+            .putFloat("tablet_custom_height", clamped)
+            .putString("tablet_aspect_mode", TabletAspectMode.CUSTOM.name)
+            .apply()
+    }
+
+    fun setTabletCustomArea(width: Float, height: Float, offsetX: Float, offsetY: Float) {
+        val w = width.coerceIn(0.20f, 1.0f)
+        val h = height.coerceIn(0.20f, 1.0f)
+        val ox = offsetX.coerceIn(0f, 1f)
+        val oy = offsetY.coerceIn(0f, 1f)
+        _tabletCustomWidth.value = w
+        _tabletCustomHeight.value = h
+        _tabletAreaOffsetX.value = ox
+        _tabletAreaOffsetY.value = oy
+        _tabletAspectMode.value = TabletAspectMode.CUSTOM
+        prefs.edit()
+            .putFloat("tablet_custom_width", w)
+            .putFloat("tablet_custom_height", h)
+            .putFloat("tablet_area_offset_x", ox)
+            .putFloat("tablet_area_offset_y", oy)
+            .putString("tablet_aspect_mode", TabletAspectMode.CUSTOM.name)
+            .apply()
+    }
+
+    fun setTabletAreaOffset(offsetX: Float, offsetY: Float) {
+        val ox = offsetX.coerceIn(0f, 1f)
+        val oy = offsetY.coerceIn(0f, 1f)
+        _tabletAreaOffsetX.value = ox
+        _tabletAreaOffsetY.value = oy
+        prefs.edit()
+            .putFloat("tablet_area_offset_x", ox)
+            .putFloat("tablet_area_offset_y", oy)
+            .apply()
+    }
+
+    fun resetTabletArea() {
+        _tabletAreaScale.value = 1.0f
+        _tabletCustomWidth.value = 1.0f
+        _tabletCustomHeight.value = 1.0f
+        _tabletAreaOffsetX.value = 0.5f
+        _tabletAreaOffsetY.value = 0.5f
+        prefs.edit()
+            .putFloat("tablet_area_scale", 1.0f)
+            .putFloat("tablet_custom_width", 1.0f)
+            .putFloat("tablet_custom_height", 1.0f)
+            .putFloat("tablet_area_offset_x", 0.5f)
+            .putFloat("tablet_area_offset_y", 0.5f)
+            .apply()
     }
 
     fun setShowTabletButtons(show: Boolean) {
@@ -892,6 +1097,46 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun setTabletButtonPosition(position: TabletButtonPosition) {
         _tabletButtonPosition.value = position
         prefs.edit().putString("tablet_button_position", position.name).apply()
+    }
+
+    fun setShowTabletShortcuts(show: Boolean) {
+        _showTabletShortcuts.value = show
+        prefs.edit().putBoolean("show_tablet_shortcuts", show).apply()
+        if (!show) {
+            releaseAllTabletShortcuts()
+        }
+    }
+
+    fun setTabletShortcutCount(count: Int) {
+        val clamped = count.coerceIn(1, 6)
+        _tabletShortcutCount.value = clamped
+        prefs.edit().putInt("tablet_shortcut_count", clamped).apply()
+        releaseAllTabletShortcuts()
+    }
+
+    fun setTabletShortcutSide(side: TabletShortcutSide) {
+        _tabletShortcutSide.value = side
+        prefs.edit().putString("tablet_shortcut_side", side.name).apply()
+    }
+
+    fun setTabletShortcut(slotIndex: Int, shortcut: TabletShortcut) {
+        if (slotIndex !in 0..5) return
+        val updated = _tabletShortcuts.value.toMutableList()
+        updated[slotIndex] = shortcut
+        _tabletShortcuts.value = updated
+        prefs.edit().putString("tablet_shortcut_$slotIndex", shortcut.id).apply()
+        releaseAllTabletShortcuts()
+    }
+
+    fun applyTabletShortcutPreset(shortcuts: List<TabletShortcut>) {
+        if (shortcuts.size != 6) return
+        _tabletShortcuts.value = shortcuts
+        val editor = prefs.edit()
+        for (i in 0..5) {
+            editor.putString("tablet_shortcut_$i", shortcuts[i].id)
+        }
+        editor.apply()
+        releaseAllTabletShortcuts()
     }
 
     fun setFourKeyBinding(laneIndex: Int, binding: FourKeyBinding) {
@@ -948,6 +1193,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
 
     private fun dispatchKeyboardStateLocked() {
         val bindings = _fourKeyBindings.value
+        val shortcuts = _tabletShortcuts.value
         var mods = currentModifiers
         val keys = ArrayList<Int>(6)
         for (code in heldNormalKeys) {
@@ -967,7 +1213,56 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        for (i in 0..5) {
+            if (tabletShortcutHeld[i]) {
+                val s = shortcuts[i]
+                if (s.mouseButtonMask == 0) {
+                    mods = mods or s.modifiers
+                    if (s.hidKeyCode != HidKeyMap.KEY_NONE &&
+                        !keys.contains(s.hidKeyCode) &&
+                        keys.size < 6
+                    ) {
+                        keys.add(s.hidKeyCode)
+                    }
+                }
+            }
+        }
         HidReportSender.sendKeyboardStateAsync(mods, keys.toIntArray())
+    }
+
+    fun setTabletShortcutPressed(slotIndex: Int, pressed: Boolean) {
+        if (slotIndex !in 0..5) return
+        val shortcut = _tabletShortcuts.value.getOrNull(slotIndex) ?: return
+        if (shortcut.mouseButtonMask != 0) {
+            if (pressed) {
+                onTabletButtonDown(shortcut.mouseButtonMask)
+            } else {
+                onTabletButtonUp(shortcut.mouseButtonMask)
+            }
+            return
+        }
+        synchronized(kbdStateLock) {
+            if (tabletShortcutHeld[slotIndex] == pressed) return
+            tabletShortcutHeld[slotIndex] = pressed
+            if (_hidArmed.value) {
+                dispatchKeyboardStateLocked()
+            }
+        }
+    }
+
+    fun releaseAllTabletShortcuts() {
+        var releasedAnyKbd = false
+        synchronized(kbdStateLock) {
+            for (i in 0..5) {
+                if (tabletShortcutHeld[i]) {
+                    tabletShortcutHeld[i] = false
+                    releasedAnyKbd = true
+                }
+            }
+            if (releasedAnyKbd && _hidArmed.value) {
+                dispatchKeyboardStateLocked()
+            }
+        }
     }
 
     fun onKeyDown(key: KeyDef) {

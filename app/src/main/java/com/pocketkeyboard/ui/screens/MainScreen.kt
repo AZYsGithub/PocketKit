@@ -124,8 +124,16 @@ fun MainScreen(
     val tabletInputMode by viewModel.tabletInputMode.collectAsState()
     val tabletAreaScale by viewModel.tabletAreaScale.collectAsState()
     val tabletAspectMode by viewModel.tabletAspectMode.collectAsState()
+    val tabletCustomWidth by viewModel.tabletCustomWidth.collectAsState()
+    val tabletCustomHeight by viewModel.tabletCustomHeight.collectAsState()
+    val tabletAreaOffsetX by viewModel.tabletAreaOffsetX.collectAsState()
+    val tabletAreaOffsetY by viewModel.tabletAreaOffsetY.collectAsState()
     val showTabletButtons by viewModel.showTabletButtons.collectAsState()
     val tabletButtonPosition by viewModel.tabletButtonPosition.collectAsState()
+    val showTabletShortcuts by viewModel.showTabletShortcuts.collectAsState()
+    val tabletShortcutCount by viewModel.tabletShortcutCount.collectAsState()
+    val tabletShortcutSide by viewModel.tabletShortcutSide.collectAsState()
+    val tabletShortcuts by viewModel.tabletShortcuts.collectAsState()
     val fourKeyBindings by viewModel.fourKeyBindings.collectAsState()
     val fourKeyHaptics by viewModel.fourKeyHaptics.collectAsState()
     val fourKeyShowKeyNames by viewModel.fourKeyShowKeyNames.collectAsState()
@@ -510,8 +518,16 @@ fun MainScreen(
                             inputMode = tabletInputMode,
                             areaScale = tabletAreaScale,
                             aspectMode = tabletAspectMode,
+                            customWidth = tabletCustomWidth,
+                            customHeight = tabletCustomHeight,
+                            areaOffsetX = tabletAreaOffsetX,
+                            areaOffsetY = tabletAreaOffsetY,
                             showButtons = showTabletButtons,
                             buttonPosition = tabletButtonPosition,
+                            showShortcuts = showTabletShortcuts,
+                            shortcutCount = tabletShortcutCount,
+                            shortcutSide = tabletShortcutSide,
+                            shortcuts = tabletShortcuts,
                             isFocusLocked = isFocusLocked,
                             onCycleInputMode = {
                                 val modes = TabletInputMode.entries
@@ -519,11 +535,16 @@ fun MainScreen(
                                 viewModel.setTabletInputMode(next)
                             },
                             onEnterFocusLock = { viewModel.setFocusLocked(true) },
+                            onCustomAreaChange = viewModel::setTabletCustomArea,
+                            onAreaOffsetChange = viewModel::setTabletAreaOffset,
+                            onResetArea = viewModel::resetTabletArea,
                             onTabletMove = viewModel::onTabletMove,
                             onTabletPenUp = viewModel::onTabletPenUp,
                             onTabletButtonDown = viewModel::onTabletButtonDown,
                             onTabletButtonUp = viewModel::onTabletButtonUp,
                             onTabletClick = viewModel::onTabletClick,
+                            onShortcutPressed = viewModel::setTabletShortcutPressed,
+                            onReleaseAllShortcuts = viewModel::releaseAllTabletShortcuts,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -572,8 +593,14 @@ fun MainScreen(
                             tabletInputMode = tabletInputMode,
                             tabletAreaScale = tabletAreaScale,
                             tabletAspectMode = tabletAspectMode,
+                            tabletCustomWidth = tabletCustomWidth,
+                            tabletCustomHeight = tabletCustomHeight,
                             showTabletButtons = showTabletButtons,
                             tabletButtonPosition = tabletButtonPosition,
+                            showTabletShortcuts = showTabletShortcuts,
+                            tabletShortcutCount = tabletShortcutCount,
+                            tabletShortcutSide = tabletShortcutSide,
+                            tabletShortcuts = tabletShortcuts,
                             fourKeyBindings = fourKeyBindings,
                             fourKeyHaptics = fourKeyHaptics,
                             fourKeyShowKeyNames = fourKeyShowKeyNames,
@@ -585,8 +612,16 @@ fun MainScreen(
                             onSelectTabletInputMode = viewModel::setTabletInputMode,
                             onTabletAreaScaleChange = viewModel::setTabletAreaScale,
                             onSelectTabletAspectMode = viewModel::setTabletAspectMode,
+                            onTabletCustomWidthChange = viewModel::setTabletCustomWidth,
+                            onTabletCustomHeightChange = viewModel::setTabletCustomHeight,
+                            onResetTabletArea = viewModel::resetTabletArea,
                             onToggleShowTabletButtons = viewModel::setShowTabletButtons,
                             onSelectTabletButtonPosition = viewModel::setTabletButtonPosition,
+                            onToggleShowTabletShortcuts = viewModel::setShowTabletShortcuts,
+                            onSelectTabletShortcutCount = viewModel::setTabletShortcutCount,
+                            onSelectTabletShortcutSide = viewModel::setTabletShortcutSide,
+                            onSetTabletShortcut = viewModel::setTabletShortcut,
+                            onApplyTabletShortcutPreset = viewModel::applyTabletShortcutPreset,
                             onSetFourKeyBinding = viewModel::setFourKeyBinding,
                             onApplyFourKeyPreset = viewModel::applyFourKeyPreset,
                             onToggleFourKeyHaptics = viewModel::setFourKeyHaptics,
