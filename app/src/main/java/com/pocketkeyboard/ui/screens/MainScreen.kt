@@ -119,6 +119,7 @@ fun MainScreen(
     val activeModifiers by viewModel.activeModifiers.collectAsState()
     val holdModifiersMode by viewModel.holdModifiersMode.collectAsState()
     val verticalKeyboardTrackpad by viewModel.verticalKeyboardTrackpad.collectAsState()
+    val slideToKeys by viewModel.slideToKeys.collectAsState()
     val trackpadSensitivity by viewModel.trackpadSensitivity.collectAsState()
     val controllerStyle by viewModel.controllerStyle.collectAsState()
     val tabletInputMode by viewModel.tabletInputMode.collectAsState()
@@ -450,6 +451,7 @@ fun MainScreen(
                                     onKeyDown = viewModel::onKeyDown,
                                     onKeyUp = viewModel::onKeyUp,
                                     compactRows = true,
+                                    slideToKeys = slideToKeys,
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
@@ -478,6 +480,7 @@ fun MainScreen(
                                 onKeyDown = viewModel::onKeyDown,
                                 onKeyUp = viewModel::onKeyUp,
                                 compactRows = false,
+                                slideToKeys = slideToKeys,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -588,6 +591,7 @@ fun MainScreen(
                         SettingsScreen(
                             holdModifiersMode = holdModifiersMode,
                             verticalKeyboardTrackpad = verticalKeyboardTrackpad,
+                            slideToKeys = slideToKeys,
                             trackpadSensitivity = trackpadSensitivity,
                             controllerStyle = controllerStyle,
                             tabletInputMode = tabletInputMode,
@@ -607,6 +611,7 @@ fun MainScreen(
                             focusUnlockKey = focusUnlockKey,
                             onToggleHoldModifiers = viewModel::setHoldModifiersMode,
                             onToggleVerticalKeyboardTrackpad = viewModel::setVerticalKeyboardTrackpad,
+                            onToggleSlideToKeys = viewModel::setSlideToKeys,
                             onTrackpadSensitivityChange = viewModel::setTrackpadSensitivity,
                             onSelectControllerStyle = viewModel::setControllerStyle,
                             onSelectTabletInputMode = viewModel::setTabletInputMode,

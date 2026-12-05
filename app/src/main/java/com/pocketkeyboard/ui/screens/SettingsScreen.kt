@@ -55,6 +55,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     holdModifiersMode: Boolean,
     verticalKeyboardTrackpad: Boolean,
+    slideToKeys: Boolean,
     trackpadSensitivity: Float,
     controllerStyle: ControllerStyle,
     tabletInputMode: TabletInputMode,
@@ -74,6 +75,7 @@ fun SettingsScreen(
     focusUnlockKey: FocusUnlockKey,
     onToggleHoldModifiers: (Boolean) -> Unit,
     onToggleVerticalKeyboardTrackpad: (Boolean) -> Unit,
+    onToggleSlideToKeys: (Boolean) -> Unit,
     onTrackpadSensitivityChange: (Float) -> Unit,
     onSelectControllerStyle: (ControllerStyle) -> Unit,
     onSelectTabletInputMode: (TabletInputMode) -> Unit,
@@ -180,6 +182,31 @@ fun SettingsScreen(
                     Switch(
                         checked = verticalKeyboardTrackpad,
                         onCheckedChange = onToggleVerticalKeyboardTrackpad
+                    )
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Slide to other keys",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Full Keyboard: sliding a finger from one key onto another presses the new key and releases the previous one (e.g. D \u2192 F \u2192 J). Modifier keys are not affected.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = slideToKeys,
+                        onCheckedChange = onToggleSlideToKeys
                     )
                 }
 

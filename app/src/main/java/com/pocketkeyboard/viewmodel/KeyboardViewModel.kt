@@ -316,6 +316,12 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     )
     val verticalKeyboardTrackpad: StateFlow<Boolean> = _verticalKeyboardTrackpad.asStateFlow()
 
+    // Full Keyboard: dragging a finger from one key onto another presses the new key and releases the old one
+    private val _slideToKeys = MutableStateFlow(
+        prefs.getBoolean("slide_to_keys", false)
+    )
+    val slideToKeys: StateFlow<Boolean> = _slideToKeys.asStateFlow()
+
     // Trackpad pointer sensitivity multiplier (0.5x - 2.5x)
     private val _trackpadSensitivity = MutableStateFlow(
         prefs.getFloat("trackpad_sensitivity", 1.25f).coerceIn(0.5f, 2.5f)
@@ -991,6 +997,11 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Settings setters (persisted) ──
+
+    fun setSlideToKeys(enabled: Boolean) {
+        _slideToKeys.value = enabled
+        prefs.edit().putBoolean("slide_to_keys", enabled).apply()
+    }
 
     fun setVerticalKeyboardTrackpad(enabled: Boolean) {
         _verticalKeyboardTrackpad.value = enabled

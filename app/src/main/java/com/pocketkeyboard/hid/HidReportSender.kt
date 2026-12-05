@@ -25,21 +25,6 @@ interface HidOutputBackend {
     fun close()
 }
 
-private val HEX_DIGITS = "0123456789abcdef".toCharArray()
-
-private fun formatHexPrintfFd3(report: ByteArray, sb: StringBuilder): String {
-    sb.setLength(0)
-    sb.append("printf '")
-    for (i in report.indices) {
-        val b = report[i].toInt() and 0xFF
-        sb.append("\\x")
-        sb.append(HEX_DIGITS[b ushr 4])
-        sb.append(HEX_DIGITS[b and 0x0F])
-    }
-    sb.append("' >&3\n")
-    return sb.toString()
-}
-
 private class UsbHidNodeWriter(private val path: String) {
     @Volatile
     private var directStream: FileOutputStream? = try {
@@ -50,7 +35,6 @@ private class UsbHidNodeWriter(private val path: String) {
 
     private var suProcess: Process? = null
     private var suStream: DataOutputStream? = null
-    private val hexCmdBuilder = StringBuilder(64)
 
     // Back-pressure for the `su` pipe. The kernel HID gadget only accepts the next report once the
     // host has polled the previous one (~100-125 Hz in practice). Without feedback, the app keeps
@@ -175,12 +159,10 @@ private class UsbHidOutputBackend(
     tabletDevicePath: String?
 ) : HidOutputBackend {
 
-    private val kbdSuProcess: Process = Runtime.getRuntime().exec("su")
-    private val kbdSuStream: DataOutputStream = DataOutputStream(kbdSuProcess.outputStream).apply {
-        writeBytes("exec 3>\"$kbdDevicePath\"\n")
-        flush()
-    }
-    private val kbdHexBuilder = StringBuilder(48)
+    // Same echo-gated writer as mouse/tablet/gamepad: no `printf` fork per key event, and the
+    // pipe can never build a backlog if the host is slow to poll. Reports are never dropped; the
+    // single keyboard worker simply waits for the previous one to be consumed (FIFO order kept).
+    private val kbdWriter = UsbHidNodeWriter(kbdDevicePath)
     private val kbdWriteLock = Any()
 
     private val mouseWriter: UsbHidNodeWriter? = try {
@@ -223,8 +205,7 @@ private class UsbHidOutputBackend(
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> {
         return synchronized(kbdWriteLock) {
             try {
-                kbdSuStream.writeBytes(formatHexPrintfFd3(report, kbdHexBuilder))
-                kbdSuStream.flush()
+                kbdWriter.write(report)
                 Result.success(Unit)
             } catch (e: Exception) {
                 Result.failure(e)
@@ -247,13 +228,8 @@ private class UsbHidOutputBackend(
     override fun close() {
         try {
             synchronized(kbdWriteLock) {
-                kbdSuStream.apply {
-                    writeBytes("exec 3>&-\nexit\n")
-                    flush()
-                    close()
-                }
+                kbdWriter.close()
             }
-            kbdSuProcess.waitFor()
         } catch (_: Exception) { }
 
         mouseWriter?.close()

@@ -12,6 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -31,6 +34,9 @@ fun KeyButton(
     isShiftActive: Boolean,
     isActive: Boolean = false,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+    isPressed: Boolean = false,
+    onBounds: ((Rect) -> Unit)? = null,
     onKeyDown: (KeyDef) -> Unit,
     onKeyUp: (KeyDef) -> Unit
 ) {
@@ -43,12 +49,14 @@ fun KeyButton(
 
     val bgColor = when {
         isActive -> MaterialTheme.colorScheme.primary
+        isPressed -> MaterialTheme.colorScheme.primaryContainer
         keyDef.isModifier || keyDef.isToggle -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
 
     val textColor = when {
         isActive -> MaterialTheme.colorScheme.onPrimary
+        isPressed -> MaterialTheme.colorScheme.onPrimaryContainer
         keyDef.isModifier || keyDef.isToggle -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -61,20 +69,36 @@ fun KeyButton(
 
     Box(
         modifier = modifier
+            .then(
+                if (onBounds != null) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val p = coords.positionInRoot()
+                        onBounds(Rect(p.x, p.y, p.x + coords.size.width, p.y + coords.size.height))
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .fillMaxHeight()
             .padding(1.5.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
-            .pointerInput(keyDef) {
-                detectTapGestures(
-                    onPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onKeyDown(keyDef)
-                        tryAwaitRelease()
-                        onKeyUp(keyDef)
+            .then(
+                if (interactive) {
+                    Modifier.pointerInput(keyDef) {
+                        detectTapGestures(
+                            onPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onKeyDown(keyDef)
+                                tryAwaitRelease()
+                                onKeyUp(keyDef)
+                            }
+                        )
                     }
-                )
-            },
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(

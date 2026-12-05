@@ -6,7 +6,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.pocketkeyboard.hid.HidKeyMap
 
@@ -129,16 +142,131 @@ fun KeyboardLayout(
     onKeyDown: (KeyDef) -> Unit,
     onKeyUp: (KeyDef) -> Unit,
     compactRows: Boolean = false,
+    slideToKeys: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val effectiveShift = isShiftActive || isCapsLockActive
+    val haptic = LocalHapticFeedback.current
+    val currentOnKeyDown by rememberUpdatedState(onKeyDown)
+    val currentOnKeyUp by rememberUpdatedState(onKeyUp)
+
+    // Slide-to-keys bookkeeping (plain collections: only touched on the main thread)
+    val slotBounds = remember { HashMap<Int, Rect>() }
+    val slotKeys = remember { HashMap<Int, KeyDef>() }
+    val slotHoldCount = remember { HashMap<Int, Int>() }
+    val pressedSlots = remember { mutableStateMapOf<Int, Boolean>() }
+    val rootOrigin = remember { floatArrayOf(0f, 0f) }
+
+    fun isSlidable(key: KeyDef): Boolean =
+        !key.isModifier && !key.isToggle && key.hidKeyCode != HidKeyMap.KEY_NONE
+
+    fun hitSlot(rootX: Float, rootY: Float): Int {
+        val p = Offset(rootX, rootY)
+        for ((slot, rect) in slotBounds) {
+            if (rect.contains(p)) return slot
+        }
+        return -1
+    }
+
+    fun pressSlot(slot: Int) {
+        val key = slotKeys[slot] ?: return
+        val count = slotHoldCount[slot] ?: 0
+        slotHoldCount[slot] = count + 1
+        if (count == 0) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            pressedSlots[slot] = true
+            currentOnKeyDown(key)
+        }
+    }
+
+    fun releaseSlot(slot: Int) {
+        val key = slotKeys[slot] ?: return
+        val count = slotHoldCount[slot] ?: 0
+        if (count <= 0) return
+        if (count == 1) {
+            slotHoldCount.remove(slot)
+            pressedSlots.remove(slot)
+            currentOnKeyUp(key)
+        } else {
+            slotHoldCount[slot] = count - 1
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 4.dp)
+            .onGloballyPositioned { coords ->
+                val p = coords.positionInRoot()
+                rootOrigin[0] = p.x
+                rootOrigin[1] = p.y
+            }
+            .then(
+                if (slideToKeys) {
+                    // One pointer holds one key at a time: sliding into a neighbouring key presses
+                    // it and releases the previous one. Modifier / toggle keys never take part in
+                    // sliding (a finger that starts on one stays on it).
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            val heldSlot = HashMap<PointerId, Int>()
+                            val lockedPointers = HashSet<PointerId>()
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    for (change in event.changes) {
+                                        val id = change.id
+                                        val known = heldSlot.containsKey(id)
+                                        if (change.pressed) {
+                                            val slot = hitSlot(
+                                                change.position.x + rootOrigin[0],
+                                                change.position.y + rootOrigin[1]
+                                            )
+                                            if (!known) {
+                                                if (change.previousPressed) continue
+                                                heldSlot[id] = -1
+                                                val key = if (slot != -1) slotKeys[slot] else null
+                                                if (key != null) {
+                                                    pressSlot(slot)
+                                                    heldSlot[id] = slot
+                                                    if (!isSlidable(key)) lockedPointers.add(id)
+                                                }
+                                                change.consume()
+                                            } else {
+                                                if (id !in lockedPointers) {
+                                                    val cur = heldSlot[id] ?: -1
+                                                    if (slot != -1 && slot != cur) {
+                                                        val key = slotKeys[slot]
+                                                        if (key != null && isSlidable(key)) {
+                                                            pressSlot(slot)
+                                                            if (cur != -1) releaseSlot(cur)
+                                                            heldSlot[id] = slot
+                                                        }
+                                                    }
+                                                }
+                                                change.consume()
+                                            }
+                                        } else if (known) {
+                                            val cur = heldSlot.remove(id) ?: -1
+                                            lockedPointers.remove(id)
+                                            if (cur != -1) releaseSlot(cur)
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            } finally {
+                                for (cur in heldSlot.values) {
+                                    if (cur != -1) releaseSlot(cur)
+                                }
+                                heldSlot.clear()
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        for (row in allRows) {
+        for ((rowIndex, row) in allRows.withIndex()) {
             KeyRow(
                 keys = row,
                 isShiftActive = effectiveShift,
@@ -146,6 +274,17 @@ fun KeyboardLayout(
                 isCapsLockActive = isCapsLockActive,
                 onKeyDown = onKeyDown,
                 onKeyUp = onKeyUp,
+                rowIndex = rowIndex,
+                interactive = !slideToKeys,
+                pressedSlots = if (slideToKeys) pressedSlots else null,
+                onKeyBounds = if (slideToKeys) {
+                    { slot, key, rect ->
+                        slotBounds[slot] = rect
+                        slotKeys[slot] = key
+                    }
+                } else {
+                    null
+                },
                 modifier = if (compactRows) Modifier.height(42.dp) else Modifier.weight(1f)
             )
         }
@@ -160,10 +299,15 @@ fun KeyRow(
     isCapsLockActive: Boolean,
     onKeyDown: (KeyDef) -> Unit,
     onKeyUp: (KeyDef) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rowIndex: Int = 0,
+    interactive: Boolean = true,
+    pressedSlots: Map<Int, Boolean>? = null,
+    onKeyBounds: ((slot: Int, key: KeyDef, rect: Rect) -> Unit)? = null
 ) {
     Row(modifier = modifier.fillMaxWidth()) {
-        for (key in keys) {
+        for ((colIndex, key) in keys.withIndex()) {
+            val slot = rowIndex * 100 + colIndex
             val isActive = when {
                 key.isToggle && key.hidKeyCode == HidKeyMap.KEY_CAPSLOCK -> isCapsLockActive
                 key.isModifier -> key.modifier in activeModifiers
@@ -175,6 +319,13 @@ fun KeyRow(
                 isShiftActive = isShiftActive,
                 isActive = isActive,
                 modifier = Modifier.weight(key.widthWeight),
+                interactive = interactive,
+                isPressed = pressedSlots?.get(slot) == true,
+                onBounds = if (onKeyBounds != null) {
+                    { rect -> onKeyBounds(slot, key, rect) }
+                } else {
+                    null
+                },
                 onKeyDown = onKeyDown,
                 onKeyUp = onKeyUp
             )
