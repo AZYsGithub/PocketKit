@@ -125,6 +125,7 @@ fun MainScreen(
     val tabletAreaScale by viewModel.tabletAreaScale.collectAsState()
     val tabletAspectMode by viewModel.tabletAspectMode.collectAsState()
     val showTabletButtons by viewModel.showTabletButtons.collectAsState()
+    val tabletButtonPosition by viewModel.tabletButtonPosition.collectAsState()
     val fourKeyBindings by viewModel.fourKeyBindings.collectAsState()
     val fourKeyHaptics by viewModel.fourKeyHaptics.collectAsState()
     val fourKeyShowKeyNames by viewModel.fourKeyShowKeyNames.collectAsState()
@@ -215,6 +216,16 @@ fun MainScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    LaunchedEffect(currentPage, isPortrait, verticalKeyboardTrackpad) {
+        viewModel.setLowLatencyTouchActive(
+            currentPage == AppPage.TRACKPAD ||
+                currentPage == AppPage.TABLET ||
+                currentPage == AppPage.FOUR_KEY ||
+                currentPage == AppPage.CONTROLLER ||
+                (currentPage == AppPage.FULL_KEYBOARD && isPortrait && verticalKeyboardTrackpad)
+        )
     }
 
     // Hide system IME when leaving Quick Type so it never covers Full Keyboard
@@ -500,6 +511,7 @@ fun MainScreen(
                             areaScale = tabletAreaScale,
                             aspectMode = tabletAspectMode,
                             showButtons = showTabletButtons,
+                            buttonPosition = tabletButtonPosition,
                             isFocusLocked = isFocusLocked,
                             onCycleInputMode = {
                                 val modes = TabletInputMode.entries
@@ -561,6 +573,7 @@ fun MainScreen(
                             tabletAreaScale = tabletAreaScale,
                             tabletAspectMode = tabletAspectMode,
                             showTabletButtons = showTabletButtons,
+                            tabletButtonPosition = tabletButtonPosition,
                             fourKeyBindings = fourKeyBindings,
                             fourKeyHaptics = fourKeyHaptics,
                             fourKeyShowKeyNames = fourKeyShowKeyNames,
@@ -573,6 +586,7 @@ fun MainScreen(
                             onTabletAreaScaleChange = viewModel::setTabletAreaScale,
                             onSelectTabletAspectMode = viewModel::setTabletAspectMode,
                             onToggleShowTabletButtons = viewModel::setShowTabletButtons,
+                            onSelectTabletButtonPosition = viewModel::setTabletButtonPosition,
                             onSetFourKeyBinding = viewModel::setFourKeyBinding,
                             onApplyFourKeyPreset = viewModel::applyFourKeyPreset,
                             onToggleFourKeyHaptics = viewModel::setFourKeyHaptics,

@@ -39,6 +39,7 @@ import com.pocketkeyboard.viewmodel.FocusUnlockKey
 import com.pocketkeyboard.viewmodel.FourKeyBinding
 import com.pocketkeyboard.viewmodel.FourKeyCatalog
 import com.pocketkeyboard.viewmodel.TabletAspectMode
+import com.pocketkeyboard.viewmodel.TabletButtonPosition
 import com.pocketkeyboard.viewmodel.TabletInputMode
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -57,6 +58,7 @@ fun SettingsScreen(
     tabletAreaScale: Float,
     tabletAspectMode: TabletAspectMode,
     showTabletButtons: Boolean,
+    tabletButtonPosition: TabletButtonPosition,
     fourKeyBindings: List<FourKeyBinding>,
     fourKeyHaptics: Boolean,
     fourKeyShowKeyNames: Boolean,
@@ -69,6 +71,7 @@ fun SettingsScreen(
     onTabletAreaScaleChange: (Float) -> Unit,
     onSelectTabletAspectMode: (TabletAspectMode) -> Unit,
     onToggleShowTabletButtons: (Boolean) -> Unit,
+    onSelectTabletButtonPosition: (TabletButtonPosition) -> Unit,
     onSetFourKeyBinding: (laneIndex: Int, FourKeyBinding) -> Unit,
     onApplyFourKeyPreset: (List<FourKeyBinding>) -> Unit,
     onToggleFourKeyHaptics: (Boolean) -> Unit,
@@ -286,7 +289,7 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodyLarge
                         )
                         Text(
-                            text = "Adds physical click buttons below the tablet area",
+                            text = "Adds physical click buttons below or on the left side of the tablet area",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -297,6 +300,29 @@ fun SettingsScreen(
                         onCheckedChange = onToggleShowTabletButtons
                     )
                 }
+
+                Text(
+                    text = "Mouse Button Position",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TabletButtonPosition.entries.forEach { position ->
+                        FilterChip(
+                            selected = tabletButtonPosition == position,
+                            onClick = { onSelectTabletButtonPosition(position) },
+                            enabled = showTabletButtons,
+                            label = { Text(position.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = tabletButtonPosition.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

@@ -58,6 +58,11 @@ enum class TabletAspectMode(val label: String, val ratio: Float?) {
     RATIO_4_3("4:3", 4f / 3f)
 }
 
+enum class TabletButtonPosition(val label: String, val description: String) {
+    BOTTOM("Bottom", "Places Left and Right click buttons horizontally below the tablet area"),
+    LEFT("Left", "Places Left and Right click buttons vertically along the left side for left-thumb clicking")
+}
+
 enum class FocusUnlockKey(val label: String, val shortHint: String, val description: String) {
     ANY_VOLUME("Volume Up or Down", "Vol+ / Vol-", "Press either Volume key once (or Power off) to exit Lock mode"),
     VOLUME_UP("Volume Up", "Vol+", "Press Volume Up once (or Power off) to exit Lock mode"),
@@ -258,6 +263,21 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     )
     val showTabletButtons: StateFlow<Boolean> = _showTabletButtons.asStateFlow()
 
+    private val _tabletButtonPosition = MutableStateFlow(
+        prefs.getString("tablet_button_position", null)?.let { name ->
+            TabletButtonPosition.entries.firstOrNull { it.name == name }
+        } ?: TabletButtonPosition.BOTTOM
+    )
+    val tabletButtonPosition: StateFlow<TabletButtonPosition> = _tabletButtonPosition.asStateFlow()
+
+    @Volatile
+    var isLowLatencyTouchActive: Boolean = false
+        private set
+
+    fun setLowLatencyTouchActive(active: Boolean) {
+        isLowLatencyTouchActive = active
+    }
+
     // 4K Rhythm Mode settings
     private val _fourKeyBindings = MutableStateFlow(
         listOf(
@@ -302,6 +322,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     // Current mouse & tablet button bitmasks (bit0=Left, bit1=Right, bit2=Middle)
     private var currentMouseButtons: Int = 0
     private var currentTabletButtons: Int = 0
+    private var tabletPenTipDown: Boolean = false
     private var lastTabletX: Int = HidDescriptors.TABLET_MAX_COORD / 2
     private var lastTabletY: Int = HidDescriptors.TABLET_MAX_COORD / 2
 
@@ -811,6 +832,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         }
         currentMouseButtons = 0
         currentTabletButtons = 0
+        tabletPenTipDown = false
         lastTabletX = HidDescriptors.TABLET_MAX_COORD / 2
         lastTabletY = HidDescriptors.TABLET_MAX_COORD / 2
         _shiftActive.value = false
@@ -865,6 +887,11 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun setShowTabletButtons(show: Boolean) {
         _showTabletButtons.value = show
         prefs.edit().putBoolean("show_tablet_buttons", show).apply()
+    }
+
+    fun setTabletButtonPosition(position: TabletButtonPosition) {
+        _tabletButtonPosition.value = position
+        prefs.edit().putString("tablet_button_position", position.name).apply()
     }
 
     fun setFourKeyBinding(laneIndex: Int, binding: FourKeyBinding) {
@@ -1116,14 +1143,22 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
 
     // ── Graphics Tablet / Absolute Pointer handling ──
 
+    private fun effectiveTabletButtons(): Int {
+        return if (tabletPenTipDown) {
+            currentTabletButtons or HidReportSender.MOUSE_LEFT
+        } else {
+            currentTabletButtons
+        }
+    }
+
     fun onTabletMove(x: Int, y: Int, penTipDown: Boolean = false) {
         val cx = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
         val cy = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
         lastTabletX = cx
         lastTabletY = cy
+        tabletPenTipDown = penTipDown
         if (!_hidArmed.value || !_tabletAvailable.value) return
-        val buttons = if (penTipDown) (currentTabletButtons or HidReportSender.MOUSE_LEFT) else currentTabletButtons
-        HidReportSender.sendTabletReportAsync(buttons, cx, cy)
+        HidReportSender.sendTabletReportAsync(effectiveTabletButtons(), cx, cy)
     }
 
     fun onTabletPenUp(x: Int = lastTabletX, y: Int = lastTabletY) {
@@ -1131,20 +1166,21 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         val cy = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
         lastTabletX = cx
         lastTabletY = cy
+        tabletPenTipDown = false
         if (!_hidArmed.value || !_tabletAvailable.value) return
-        HidReportSender.sendTabletReportAsync(currentTabletButtons, cx, cy)
+        HidReportSender.sendTabletReportAsync(effectiveTabletButtons(), cx, cy)
     }
 
     fun onTabletButtonDown(buttonMask: Int) {
         currentTabletButtons = currentTabletButtons or buttonMask
         if (!_hidArmed.value || !_tabletAvailable.value) return
-        HidReportSender.sendTabletReportAsync(currentTabletButtons, lastTabletX, lastTabletY)
+        HidReportSender.sendTabletReportAsync(effectiveTabletButtons(), lastTabletX, lastTabletY)
     }
 
     fun onTabletButtonUp(buttonMask: Int) {
         currentTabletButtons = currentTabletButtons and buttonMask.inv()
         if (!_hidArmed.value || !_tabletAvailable.value) return
-        HidReportSender.sendTabletReportAsync(currentTabletButtons, lastTabletX, lastTabletY)
+        HidReportSender.sendTabletReportAsync(effectiveTabletButtons(), lastTabletX, lastTabletY)
     }
 
     fun onTabletClick(buttonMask: Int, x: Int = lastTabletX, y: Int = lastTabletY) {
@@ -1153,7 +1189,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         lastTabletX = cx
         lastTabletY = cy
         if (!_hidArmed.value || !_tabletAvailable.value) return
-        HidReportSender.sendTabletClickAsync(buttonMask, cx, cy, currentTabletButtons)
+        HidReportSender.sendTabletClickAsync(buttonMask, cx, cy, effectiveTabletButtons())
     }
 
     // ── Xbox / PS5 Gamepad handling ──

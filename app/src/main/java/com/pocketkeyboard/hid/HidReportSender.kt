@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import java.io.DataOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.locks.LockSupport
 
 interface HidOutputBackend {
     val mouseAvailable: Boolean
@@ -188,9 +189,9 @@ private class BluetoothHidOutputBackend(
     override val mouseAvailable: Boolean = true
     override val gamepadAvailable: Boolean = true
     override val tabletAvailable: Boolean = true
-    override val mousePollIntervalMs: Long = 11L
-    override val gamepadPollIntervalMs: Long = 11L
-    override val tabletPollIntervalMs: Long = 11L
+    override val mousePollIntervalMs: Long = 8L
+    override val gamepadPollIntervalMs: Long = 10L
+    override val tabletPollIntervalMs: Long = 8L
 
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> = sendKbd(report)
 
@@ -265,8 +266,10 @@ object HidReportSender {
     private val pendingClickQueue = ArrayDeque<Int>()
     private var hasPendingMouse = false
     private var mouseImmediateWake = false
+    private var mouseWorkerIdle = false
     @Volatile
     private var mouseWorkerRunning = false
+    @Volatile
     private var mouseWorkerThread: Thread? = null
 
     // Coalescing state for lag-free absolute graphics tablet updates
@@ -278,8 +281,10 @@ object HidReportSender {
     private val pendingTabletClickQueue = ArrayDeque<Triple<Int, Int, Int>>()
     private var hasPendingTablet = false
     private var tabletImmediateWake = false
+    private var tabletWorkerIdle = false
     @Volatile
     private var tabletWorkerRunning = false
+    @Volatile
     private var tabletWorkerThread: Thread? = null
 
     // Coalescing state for lag-free gamepad updates
@@ -296,8 +301,10 @@ object HidReportSender {
     private var lastSentGamepadHat = HidGamepadMap.HAT_NEUTRAL
     private var hasPendingGamepad = false
     private var gamepadImmediateWake = false
+    private var gamepadWorkerIdle = false
     @Volatile
     private var gamepadWorkerRunning = false
+    @Volatile
     private var gamepadWorkerThread: Thread? = null
 
     suspend fun open(
@@ -373,6 +380,15 @@ object HidReportSender {
         activeBackend = null
     }
 
+    private fun computeNextTickNs(urgent: Boolean, prevTickNs: Long, intervalNs: Long): Long {
+        val nowNs = System.nanoTime()
+        return if (urgent || prevTickNs == 0L || (nowNs - prevTickNs) > intervalNs) {
+            nowNs + intervalNs
+        } else {
+            prevTickNs + intervalNs
+        }
+    }
+
     private fun startMouseWorker() {
         mouseWorkerRunning = true
         synchronized(mouseLock) {
@@ -384,6 +400,7 @@ object HidReportSender {
             pendingClickQueue.clear()
             hasPendingMouse = false
             mouseImmediateWake = false
+            mouseWorkerIdle = false
         }
 
         val t = Thread({
@@ -391,72 +408,74 @@ object HidReportSender {
             var nextTickNs = 0L
 
             while (mouseWorkerRunning) {
-                val buttons: Int
-                val dx: Int
-                val dy: Int
-                val wheel: Int
-                val clickMask: Int?
-                val urgent: Boolean
+                var parkForever = false
+                var parkNs = 0L
+                var buttons = 0
+                var dx = 0
+                var dy = 0
+                var wheel = 0
+                var clickMask: Int? = null
+                var urgent = false
 
                 synchronized(mouseLock) {
-                    while (mouseWorkerRunning) {
-                        val hasWork = hasPendingMouse || pendingClickQueue.isNotEmpty()
-                        if (!hasWork) {
-                            nextTickNs = 0L
-                            try {
-                                mouseLock.wait()
-                            } catch (_: InterruptedException) {
-                                break
-                            }
-                            continue
-                        }
-
-                        if (mouseImmediateWake || nextTickNs == 0L) {
-                            break
-                        }
-
+                    if (!mouseWorkerRunning) return@Thread
+                    val hasWork = hasPendingMouse || pendingClickQueue.isNotEmpty()
+                    if (!hasWork) {
+                        mouseWorkerIdle = true
+                        parkForever = true
+                    } else if (mouseImmediateWake || nextTickNs == 0L) {
+                        mouseWorkerIdle = false
+                    } else {
                         val remainNs = nextTickNs - System.nanoTime()
                         if (remainNs <= 0L) {
-                            break
-                        }
-
-                        try {
-                            mouseLock.wait(remainNs / 1_000_000L, (remainNs % 1_000_000L).toInt())
-                        } catch (_: InterruptedException) {
-                            break
+                            mouseWorkerIdle = false
+                        } else {
+                            mouseWorkerIdle = false
+                            parkNs = remainNs
                         }
                     }
-                    if (!mouseWorkerRunning) return@Thread
 
-                    clickMask = if (pendingClickQueue.isNotEmpty()) pendingClickQueue.removeFirst() else null
-                    buttons = pendingButtons
-                    dx = pendingDx.coerceIn(-127, 127)
-                    dy = pendingDy.coerceIn(-127, 127)
-                    wheel = pendingWheel.coerceIn(-127, 127)
-                    urgent = mouseImmediateWake
+                    if (!parkForever && parkNs <= 0L) {
+                        clickMask = if (pendingClickQueue.isNotEmpty()) pendingClickQueue.removeFirst() else null
+                        buttons = pendingButtons
+                        dx = pendingDx.coerceIn(-127, 127)
+                        dy = pendingDy.coerceIn(-127, 127)
+                        wheel = pendingWheel.coerceIn(-127, 127)
+                        urgent = mouseImmediateWake
 
-                    lastSentMouseButtons = buttons
-                    mouseImmediateWake = false
-                    pendingDx -= dx
-                    pendingDy -= dy
-                    pendingWheel -= wheel
-                    hasPendingMouse = (pendingDx != 0 || pendingDy != 0 || pendingWheel != 0)
+                        lastSentMouseButtons = buttons
+                        mouseImmediateWake = false
+                        pendingDx -= dx
+                        pendingDy -= dy
+                        pendingWheel -= wheel
+                        hasPendingMouse = (pendingDx != 0 || pendingDy != 0 || pendingWheel != 0)
+                    }
+                }
+
+                if (parkForever) {
+                    LockSupport.park()
+                    continue
+                }
+                if (parkNs > 0L) {
+                    LockSupport.parkNanos(parkNs)
+                    continue
                 }
 
                 val backend = activeBackend ?: continue
                 if (!backend.mouseAvailable) continue
 
-                if (clickMask != null) {
+                val mask = clickMask
+                if (mask != null) {
                     // Send full press + short hold + release so clicks are never coalesced away
-                    reportBuf[0] = (buttons or clickMask).toByte()
+                    reportBuf[0] = (buttons or mask).toByte()
                     reportBuf[1] = dx.toByte()
                     reportBuf[2] = dy.toByte()
                     reportBuf[3] = wheel.toByte()
                     backend.sendMouseReport(reportBuf)
                     try {
-                        Thread.sleep(20L)
+                        Thread.sleep(12L)
                     } catch (_: InterruptedException) { }
-                    reportBuf[0] = (buttons and clickMask.inv()).toByte()
+                    reportBuf[0] = (buttons and mask.inv()).toByte()
                     reportBuf[1] = 0
                     reportBuf[2] = 0
                     reportBuf[3] = 0
@@ -470,29 +489,29 @@ object HidReportSender {
                     backend.sendMouseReport(reportBuf)
 
                     val intervalNs = backend.mousePollIntervalMs * 1_000_000L
-                    val nowNs = System.nanoTime()
-                    nextTickNs = if (urgent || nextTickNs == 0L) {
-                        nowNs + intervalNs
-                    } else {
-                        maxOf(nextTickNs + intervalNs, nowNs)
-                    }
+                    nextTickNs = computeNextTickNs(urgent, nextTickNs, intervalNs)
                 }
             }
         }, "PocketKeyboard-MouseWorker")
         t.isDaemon = true
         t.priority = Thread.MAX_PRIORITY
-        t.start()
         mouseWorkerThread = t
+        t.start()
     }
 
     private fun stopMouseWorker() {
         mouseWorkerRunning = false
+        val t: Thread?
         synchronized(mouseLock) {
-            mouseLock.notifyAll()
+            mouseWorkerIdle = false
+            t = mouseWorkerThread
         }
-        try {
-            mouseWorkerThread?.join(300)
-        } catch (_: Exception) { }
+        if (t != null) {
+            LockSupport.unpark(t)
+            try {
+                t.join(300)
+            } catch (_: Exception) { }
+        }
         mouseWorkerThread = null
     }
 
@@ -511,6 +530,7 @@ object HidReportSender {
             lastSentGamepadHat = HidGamepadMap.HAT_NEUTRAL
             hasPendingGamepad = false
             gamepadImmediateWake = false
+            gamepadWorkerIdle = false
         }
 
         val t = Thread({
@@ -518,58 +538,59 @@ object HidReportSender {
             var nextTickNs = 0L
 
             while (gamepadWorkerRunning) {
-                val buttons: Int
-                val hat: Int
-                val lx: Int
-                val ly: Int
-                val rx: Int
-                val ry: Int
-                val l2: Int
-                val r2: Int
-                val urgent: Boolean
+                var parkForever = false
+                var parkNs = 0L
+                var buttons = 0
+                var hat = HidGamepadMap.HAT_NEUTRAL
+                var lx = HidGamepadMap.AXIS_CENTER
+                var ly = HidGamepadMap.AXIS_CENTER
+                var rx = HidGamepadMap.AXIS_CENTER
+                var ry = HidGamepadMap.AXIS_CENTER
+                var l2 = 0
+                var r2 = 0
+                var urgent = false
 
                 synchronized(gamepadLock) {
-                    while (gamepadWorkerRunning) {
-                        if (!hasPendingGamepad) {
-                            nextTickNs = 0L
-                            try {
-                                gamepadLock.wait()
-                            } catch (_: InterruptedException) {
-                                break
-                            }
-                            continue
-                        }
-
-                        if (gamepadImmediateWake || nextTickNs == 0L) {
-                            break
-                        }
-
+                    if (!gamepadWorkerRunning) return@Thread
+                    if (!hasPendingGamepad) {
+                        gamepadWorkerIdle = true
+                        parkForever = true
+                    } else if (gamepadImmediateWake || nextTickNs == 0L) {
+                        gamepadWorkerIdle = false
+                    } else {
                         val remainNs = nextTickNs - System.nanoTime()
                         if (remainNs <= 0L) {
-                            break
-                        }
-
-                        try {
-                            gamepadLock.wait(remainNs / 1_000_000L, (remainNs % 1_000_000L).toInt())
-                        } catch (_: InterruptedException) {
-                            break
+                            gamepadWorkerIdle = false
+                        } else {
+                            gamepadWorkerIdle = false
+                            parkNs = remainNs
                         }
                     }
-                    if (!gamepadWorkerRunning) return@Thread
 
-                    buttons = pendingGamepadButtons
-                    hat = pendingGamepadHat
-                    lx = pendingLx
-                    ly = pendingLy
-                    rx = pendingRx
-                    ry = pendingRy
-                    l2 = pendingL2
-                    r2 = pendingR2
-                    urgent = gamepadImmediateWake
-                    lastSentGamepadButtons = buttons
-                    lastSentGamepadHat = hat
-                    hasPendingGamepad = false
-                    gamepadImmediateWake = false
+                    if (!parkForever && parkNs <= 0L) {
+                        buttons = pendingGamepadButtons
+                        hat = pendingGamepadHat
+                        lx = pendingLx
+                        ly = pendingLy
+                        rx = pendingRx
+                        ry = pendingRy
+                        l2 = pendingL2
+                        r2 = pendingR2
+                        urgent = gamepadImmediateWake
+                        lastSentGamepadButtons = buttons
+                        lastSentGamepadHat = hat
+                        hasPendingGamepad = false
+                        gamepadImmediateWake = false
+                    }
+                }
+
+                if (parkForever) {
+                    LockSupport.park()
+                    continue
+                }
+                if (parkNs > 0L) {
+                    LockSupport.parkNanos(parkNs)
+                    continue
                 }
 
                 val backend = activeBackend ?: continue
@@ -587,28 +608,28 @@ object HidReportSender {
                 backend.sendGamepadReport(reportBuf)
 
                 val intervalNs = backend.gamepadPollIntervalMs * 1_000_000L
-                val nowNs = System.nanoTime()
-                nextTickNs = if (urgent || nextTickNs == 0L) {
-                    nowNs + intervalNs
-                } else {
-                    maxOf(nextTickNs + intervalNs, nowNs)
-                }
+                nextTickNs = computeNextTickNs(urgent, nextTickNs, intervalNs)
             }
         }, "PocketKeyboard-GamepadWorker")
         t.isDaemon = true
         t.priority = Thread.MAX_PRIORITY
-        t.start()
         gamepadWorkerThread = t
+        t.start()
     }
 
     private fun stopGamepadWorker() {
         gamepadWorkerRunning = false
+        val t: Thread?
         synchronized(gamepadLock) {
-            gamepadLock.notifyAll()
+            gamepadWorkerIdle = false
+            t = gamepadWorkerThread
         }
-        try {
-            gamepadWorkerThread?.join(300)
-        } catch (_: Exception) { }
+        if (t != null) {
+            LockSupport.unpark(t)
+            try {
+                t.join(300)
+            } catch (_: Exception) { }
+        }
         gamepadWorkerThread = null
     }
 
@@ -622,6 +643,7 @@ object HidReportSender {
             pendingTabletClickQueue.clear()
             hasPendingTablet = false
             tabletImmediateWake = false
+            tabletWorkerIdle = false
         }
 
         val t = Thread({
@@ -629,58 +651,60 @@ object HidReportSender {
             var nextTickNs = 0L
 
             while (tabletWorkerRunning) {
-                val buttons: Int
-                val x: Int
-                val y: Int
-                val clickItem: Triple<Int, Int, Int>?
-                val urgent: Boolean
+                var parkForever = false
+                var parkNs = 0L
+                var buttons = 0
+                var x = HidDescriptors.TABLET_MAX_COORD / 2
+                var y = HidDescriptors.TABLET_MAX_COORD / 2
+                var clickItem: Triple<Int, Int, Int>? = null
+                var urgent = false
 
                 synchronized(tabletLock) {
-                    while (tabletWorkerRunning) {
-                        val hasWork = hasPendingTablet || pendingTabletClickQueue.isNotEmpty()
-                        if (!hasWork) {
-                            nextTickNs = 0L
-                            try {
-                                tabletLock.wait()
-                            } catch (_: InterruptedException) {
-                                break
-                            }
-                            continue
-                        }
-
-                        if (tabletImmediateWake || nextTickNs == 0L) {
-                            break
-                        }
-
+                    if (!tabletWorkerRunning) return@Thread
+                    val hasWork = hasPendingTablet || pendingTabletClickQueue.isNotEmpty()
+                    if (!hasWork) {
+                        tabletWorkerIdle = true
+                        parkForever = true
+                    } else if (tabletImmediateWake || nextTickNs == 0L) {
+                        tabletWorkerIdle = false
+                    } else {
                         val remainNs = nextTickNs - System.nanoTime()
                         if (remainNs <= 0L) {
-                            break
-                        }
-
-                        try {
-                            tabletLock.wait(remainNs / 1_000_000L, (remainNs % 1_000_000L).toInt())
-                        } catch (_: InterruptedException) {
-                            break
+                            tabletWorkerIdle = false
+                        } else {
+                            tabletWorkerIdle = false
+                            parkNs = remainNs
                         }
                     }
-                    if (!tabletWorkerRunning) return@Thread
 
-                    clickItem = if (pendingTabletClickQueue.isNotEmpty()) pendingTabletClickQueue.removeFirst() else null
-                    buttons = pendingTabletButtons
-                    x = pendingTabletX.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
-                    y = pendingTabletY.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
-                    urgent = tabletImmediateWake
+                    if (!parkForever && parkNs <= 0L) {
+                        clickItem = if (pendingTabletClickQueue.isNotEmpty()) pendingTabletClickQueue.removeFirst() else null
+                        buttons = pendingTabletButtons
+                        x = pendingTabletX.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+                        y = pendingTabletY.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+                        urgent = tabletImmediateWake
 
-                    lastSentTabletButtons = buttons
-                    tabletImmediateWake = false
-                    hasPendingTablet = false
+                        lastSentTabletButtons = buttons
+                        tabletImmediateWake = false
+                        hasPendingTablet = false
+                    }
+                }
+
+                if (parkForever) {
+                    LockSupport.park()
+                    continue
+                }
+                if (parkNs > 0L) {
+                    LockSupport.parkNanos(parkNs)
+                    continue
                 }
 
                 val backend = activeBackend ?: continue
                 if (!backend.tabletAvailable) continue
 
-                if (clickItem != null) {
-                    val (clickMask, clickX, clickY) = clickItem
+                val item = clickItem
+                if (item != null) {
+                    val (clickMask, clickX, clickY) = item
                     val cx = clickX.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
                     val cy = clickY.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
                     reportBuf[0] = (buttons or clickMask).toByte()
@@ -690,7 +714,7 @@ object HidReportSender {
                     reportBuf[4] = ((cy ushr 8) and 0xFF).toByte()
                     backend.sendTabletReport(reportBuf)
                     try {
-                        Thread.sleep(20L)
+                        Thread.sleep(12L)
                     } catch (_: InterruptedException) { }
                     reportBuf[0] = (buttons and clickMask.inv()).toByte()
                     backend.sendTabletReport(reportBuf)
@@ -704,29 +728,29 @@ object HidReportSender {
                     backend.sendTabletReport(reportBuf)
 
                     val intervalNs = backend.tabletPollIntervalMs * 1_000_000L
-                    val nowNs = System.nanoTime()
-                    nextTickNs = if (urgent || nextTickNs == 0L) {
-                        nowNs + intervalNs
-                    } else {
-                        maxOf(nextTickNs + intervalNs, nowNs)
-                    }
+                    nextTickNs = computeNextTickNs(urgent, nextTickNs, intervalNs)
                 }
             }
         }, "PocketKeyboard-TabletWorker")
         t.isDaemon = true
         t.priority = Thread.MAX_PRIORITY
-        t.start()
         tabletWorkerThread = t
+        t.start()
     }
 
     private fun stopTabletWorker() {
         tabletWorkerRunning = false
+        val t: Thread?
         synchronized(tabletLock) {
-            tabletLock.notifyAll()
+            tabletWorkerIdle = false
+            t = tabletWorkerThread
         }
-        try {
-            tabletWorkerThread?.join(300)
-        } catch (_: Exception) { }
+        if (t != null) {
+            LockSupport.unpark(t)
+            try {
+                t.join(300)
+            } catch (_: Exception) { }
+        }
         tabletWorkerThread = null
     }
 
@@ -787,6 +811,7 @@ object HidReportSender {
 
     fun sendMouseReportAsync(buttons: Int, dx: Int, dy: Int, wheel: Int = 0) {
         if (activeBackend?.mouseAvailable != true || !mouseWorkerRunning) return
+        var threadToWake: Thread? = null
         synchronized(mouseLock) {
             if (buttons != lastSentMouseButtons) {
                 mouseImmediateWake = true
@@ -796,17 +821,28 @@ object HidReportSender {
             pendingDy += dy
             pendingWheel += wheel
             hasPendingMouse = true
-            mouseLock.notifyAll()
+            if (mouseImmediateWake || mouseWorkerIdle) {
+                mouseWorkerIdle = false
+                threadToWake = mouseWorkerThread
+            }
+        }
+        if (threadToWake != null) {
+            LockSupport.unpark(threadToWake)
         }
     }
 
     fun sendMouseClickAsync(buttonMask: Int, baseButtons: Int = 0) {
         if (activeBackend?.mouseAvailable != true || !mouseWorkerRunning) return
+        val threadToWake: Thread?
         synchronized(mouseLock) {
             pendingButtons = baseButtons
             pendingClickQueue.addLast(buttonMask)
             mouseImmediateWake = true
-            mouseLock.notifyAll()
+            mouseWorkerIdle = false
+            threadToWake = mouseWorkerThread
+        }
+        if (threadToWake != null) {
+            LockSupport.unpark(threadToWake)
         }
     }
 
@@ -814,6 +850,7 @@ object HidReportSender {
 
     fun sendTabletReportAsync(buttons: Int, x: Int, y: Int) {
         if (activeBackend?.tabletAvailable != true || !tabletWorkerRunning) return
+        var threadToWake: Thread? = null
         synchronized(tabletLock) {
             if (buttons != lastSentTabletButtons) {
                 tabletImmediateWake = true
@@ -822,19 +859,30 @@ object HidReportSender {
             pendingTabletX = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
             pendingTabletY = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
             hasPendingTablet = true
-            tabletLock.notifyAll()
+            if (tabletImmediateWake || tabletWorkerIdle) {
+                tabletWorkerIdle = false
+                threadToWake = tabletWorkerThread
+            }
+        }
+        if (threadToWake != null) {
+            LockSupport.unpark(threadToWake)
         }
     }
 
     fun sendTabletClickAsync(buttonMask: Int, x: Int, y: Int, baseButtons: Int = 0) {
         if (activeBackend?.tabletAvailable != true || !tabletWorkerRunning) return
+        val threadToWake: Thread?
         synchronized(tabletLock) {
             pendingTabletButtons = baseButtons
             pendingTabletX = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
             pendingTabletY = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
             pendingTabletClickQueue.addLast(Triple(buttonMask, pendingTabletX, pendingTabletY))
             tabletImmediateWake = true
-            tabletLock.notifyAll()
+            tabletWorkerIdle = false
+            threadToWake = tabletWorkerThread
+        }
+        if (threadToWake != null) {
+            LockSupport.unpark(threadToWake)
         }
     }
 
@@ -851,6 +899,7 @@ object HidReportSender {
         r2: Int
     ) {
         if (activeBackend?.gamepadAvailable != true || !gamepadWorkerRunning) return
+        var threadToWake: Thread? = null
         synchronized(gamepadLock) {
             if (buttonsMask != lastSentGamepadButtons || hat != lastSentGamepadHat) {
                 gamepadImmediateWake = true
@@ -864,7 +913,13 @@ object HidReportSender {
             pendingL2 = l2.coerceIn(0, 255)
             pendingR2 = r2.coerceIn(0, 255)
             hasPendingGamepad = true
-            gamepadLock.notifyAll()
+            if (gamepadImmediateWake || gamepadWorkerIdle) {
+                gamepadWorkerIdle = false
+                threadToWake = gamepadWorkerThread
+            }
+        }
+        if (threadToWake != null) {
+            LockSupport.unpark(threadToWake)
         }
     }
 

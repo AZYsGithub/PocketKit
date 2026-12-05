@@ -515,113 +515,98 @@ public:
         releaseAll();
     }
 
-    void applyMouseReport(const BYTE payload[4]) {
+    void queueMouseReport(const BYTE payload[4]) {
+        if (hasPendingTablet_) {
+            flushPendingPointer();
+        }
         const BYTE buttons = payload[0];
-        const LONG dx = static_cast<LONG>(static_cast<int8_t>(payload[1]));
-        const LONG dy = static_cast<LONG>(static_cast<int8_t>(payload[2]));
-        const LONG wheel = static_cast<LONG>(static_cast<int8_t>(payload[3]));
+        const int32_t dx = static_cast<int32_t>(static_cast<int8_t>(payload[1]));
+        const int32_t dy = static_cast<int32_t>(static_cast<int8_t>(payload[2]));
+        const int32_t wheel = static_cast<int32_t>(static_cast<int8_t>(payload[3]));
 
-        std::vector<INPUT> inputs;
-        inputs.reserve(5);
-
-        const BYTE prev = prevMouseButtons_;
-        auto pushBtn = [&](BYTE mask, DWORD downFlag, DWORD upFlag) {
-            bool wasDown = (prev & mask) != 0;
-            bool isDown = (buttons & mask) != 0;
-            if (wasDown != isDown) {
-                INPUT in{};
-                in.type = INPUT_MOUSE;
-                in.mi.dwFlags = isDown ? downFlag : upFlag;
-                inputs.push_back(in);
+        if (hasPendingMouse_ && pendingMouseButtons_ == buttons) {
+            pendingMouseDx_ += dx;
+            pendingMouseDy_ += dy;
+            pendingMouseWheel_ += wheel;
+        } else {
+            if (hasPendingMouse_) {
+                flushPendingPointer();
             }
-        };
-
-        pushBtn(0x01, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
-        pushBtn(0x02, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
-        pushBtn(0x04, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
-
-        if (dx != 0 || dy != 0) {
-            INPUT in{};
-            in.type = INPUT_MOUSE;
-            in.mi.dx = dx;
-            in.mi.dy = dy;
-            in.mi.dwFlags = MOUSEEVENTF_MOVE;
-            inputs.push_back(in);
-        }
-
-        if (wheel != 0) {
-            INPUT in{};
-            in.type = INPUT_MOUSE;
-            in.mi.mouseData = static_cast<DWORD>(wheel * WHEEL_DELTA);
-            in.mi.dwFlags = MOUSEEVENTF_WHEEL;
-            inputs.push_back(in);
-        }
-
-        prevMouseButtons_ = buttons;
-        if (!inputs.empty()) {
-            SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+            pendingMouseButtons_ = buttons;
+            pendingMouseDx_ = dx;
+            pendingMouseDy_ = dy;
+            pendingMouseWheel_ = wheel;
+            hasPendingMouse_ = true;
         }
     }
 
-    void applyTabletReport(const BYTE payload[5]) {
+    void queueTabletReport(const BYTE payload[5]) {
+        if (hasPendingMouse_) {
+            flushPendingPointer();
+        }
         const BYTE buttons = payload[0];
         const uint16_t rawX = static_cast<uint16_t>(payload[1]) |
                               (static_cast<uint16_t>(payload[2]) << 8);
         const uint16_t rawY = static_cast<uint16_t>(payload[3]) |
                               (static_cast<uint16_t>(payload[4]) << 8);
-        const LONG absX = static_cast<LONG>(
-            (static_cast<uint32_t>(std::min<uint16_t>(rawX, 32767)) * 65535U) / 32767U
-        );
-        const LONG absY = static_cast<LONG>(
-            (static_cast<uint32_t>(std::min<uint16_t>(rawY, 32767)) * 65535U) / 32767U
-        );
 
-        std::vector<INPUT> inputs;
-        inputs.reserve(4);
-
-        // Move cursor to absolute position before applying button transitions.
-        {
-            INPUT in{};
-            in.type = INPUT_MOUSE;
-            in.mi.dx = absX;
-            in.mi.dy = absY;
-            in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-            inputs.push_back(in);
-        }
-
-        const BYTE prev = prevMouseButtons_;
-        auto pushBtn = [&](BYTE mask, DWORD downFlag, DWORD upFlag) {
-            bool wasDown = (prev & mask) != 0;
-            bool isDown = (buttons & mask) != 0;
-            if (wasDown != isDown) {
-                INPUT in{};
-                in.type = INPUT_MOUSE;
-                in.mi.dwFlags = isDown ? downFlag : upFlag;
-                inputs.push_back(in);
+        if (hasPendingTablet_ && pendingTabletButtons_ == buttons) {
+            pendingTabletX_ = rawX;
+            pendingTabletY_ = rawY;
+        } else {
+            if (hasPendingTablet_) {
+                flushPendingPointer();
             }
-        };
-
-        pushBtn(0x01, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
-        pushBtn(0x02, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
-        pushBtn(0x04, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
-
-        prevMouseButtons_ = buttons;
-        if (!inputs.empty()) {
-            SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+            pendingTabletButtons_ = buttons;
+            pendingTabletX_ = rawX;
+            pendingTabletY_ = rawY;
+            hasPendingTablet_ = true;
         }
     }
 
+    void flushPendingPointer() {
+        if (hasPendingMouse_) {
+            hasPendingMouse_ = false;
+            applyMouseValues(pendingMouseButtons_, pendingMouseDx_, pendingMouseDy_, pendingMouseWheel_);
+        }
+        if (hasPendingTablet_) {
+            hasPendingTablet_ = false;
+            applyTabletValues(pendingTabletButtons_, pendingTabletX_, pendingTabletY_);
+        }
+    }
+
+    void applyMouseReport(const BYTE payload[4]) {
+        flushPendingPointer();
+        const BYTE buttons = payload[0];
+        const int32_t dx = static_cast<int32_t>(static_cast<int8_t>(payload[1]));
+        const int32_t dy = static_cast<int32_t>(static_cast<int8_t>(payload[2]));
+        const int32_t wheel = static_cast<int32_t>(static_cast<int8_t>(payload[3]));
+        applyMouseValues(buttons, dx, dy, wheel);
+    }
+
+    void applyTabletReport(const BYTE payload[5]) {
+        flushPendingPointer();
+        const BYTE buttons = payload[0];
+        const uint16_t rawX = static_cast<uint16_t>(payload[1]) |
+                              (static_cast<uint16_t>(payload[2]) << 8);
+        const uint16_t rawY = static_cast<uint16_t>(payload[3]) |
+                              (static_cast<uint16_t>(payload[4]) << 8);
+        applyTabletValues(buttons, rawX, rawY);
+    }
+
     void applyKeyboardReport(const BYTE payload[8]) {
+        flushPendingPointer();
         const BYTE newMods = payload[0];
         std::array<BYTE, 6> newKeys{};
         std::memcpy(newKeys.data(), &payload[2], 6);
 
-        std::vector<INPUT> inputs;
-        inputs.reserve(16);
+        INPUT inputs[20]{};
+        UINT count = 0;
 
         auto pushKey = [&](const VkMapping& m, bool isUp) {
-            if (m.vk == 0) return;
-            INPUT in{};
+            if (m.vk == 0 || count >= 20) return;
+            INPUT& in = inputs[count++];
+            in = INPUT{};
             in.type = INPUT_KEYBOARD;
             in.ki.wVk = m.vk;
             in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(m.vk, MAPVK_VK_TO_VSC));
@@ -629,7 +614,6 @@ public:
             if (m.extended) flags |= KEYEVENTF_EXTENDEDKEY;
             if (isUp) flags |= KEYEVENTF_KEYUP;
             in.ki.dwFlags = flags;
-            inputs.push_back(in);
         };
 
         auto arrayContains = [](const std::array<BYTE, 6>& arr, BYTE val) {
@@ -666,12 +650,15 @@ public:
         prevMods_ = newMods;
         prevKeys_ = newKeys;
 
-        if (!inputs.empty()) {
-            SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+        if (count > 0) {
+            SendInput(count, inputs, sizeof(INPUT));
         }
     }
 
     void releaseAll() {
+        hasPendingMouse_ = false;
+        hasPendingTablet_ = false;
+        hasLastTablet_ = false;
         const BYTE zeroMouse[4]{};
         const BYTE zeroKbd[8]{};
         applyMouseReport(zeroMouse);
@@ -679,9 +666,116 @@ public:
     }
 
 private:
+    void applyMouseValues(BYTE buttons, int32_t dx, int32_t dy, int32_t wheel) {
+        INPUT inputs[6]{};
+        UINT count = 0;
+
+        const BYTE prev = prevMouseButtons_;
+        auto pushBtn = [&](BYTE mask, DWORD downFlag, DWORD upFlag) {
+            bool wasDown = (prev & mask) != 0;
+            bool isDown = (buttons & mask) != 0;
+            if (wasDown != isDown && count < 6) {
+                INPUT& in = inputs[count++];
+                in = INPUT{};
+                in.type = INPUT_MOUSE;
+                in.mi.dwFlags = isDown ? downFlag : upFlag;
+            }
+        };
+
+        pushBtn(0x01, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+        pushBtn(0x02, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+        pushBtn(0x04, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
+
+        if ((dx != 0 || dy != 0) && count < 6) {
+            INPUT& in = inputs[count++];
+            in = INPUT{};
+            in.type = INPUT_MOUSE;
+            in.mi.dx = static_cast<LONG>(dx);
+            in.mi.dy = static_cast<LONG>(dy);
+            in.mi.dwFlags = MOUSEEVENTF_MOVE;
+        }
+
+        if (wheel != 0 && count < 6) {
+            INPUT& in = inputs[count++];
+            in = INPUT{};
+            in.type = INPUT_MOUSE;
+            in.mi.mouseData = static_cast<DWORD>(wheel * WHEEL_DELTA);
+            in.mi.dwFlags = MOUSEEVENTF_WHEEL;
+        }
+
+        prevMouseButtons_ = buttons;
+        if (count > 0) {
+            SendInput(count, inputs, sizeof(INPUT));
+        }
+    }
+
+    void applyTabletValues(BYTE buttons, uint16_t rawX, uint16_t rawY) {
+        const LONG absX = static_cast<LONG>(
+            (static_cast<uint32_t>(std::min<uint16_t>(rawX, 32767)) * 65535U) / 32767U
+        );
+        const LONG absY = static_cast<LONG>(
+            (static_cast<uint32_t>(std::min<uint16_t>(rawY, 32767)) * 65535U) / 32767U
+        );
+
+        const BYTE prev = prevMouseButtons_;
+        const bool posChanged = !hasLastTablet_ || absX != lastTabletAbsX_ || absY != lastTabletAbsY_;
+        const bool btnsChanged = (buttons != prev);
+        if (!posChanged && !btnsChanged) {
+            return;
+        }
+
+        INPUT inputs[5]{};
+        UINT count = 0;
+
+        // Move cursor to absolute position before applying button transitions.
+        if (posChanged && count < 5) {
+            INPUT& in = inputs[count++];
+            in = INPUT{};
+            in.type = INPUT_MOUSE;
+            in.mi.dx = absX;
+            in.mi.dy = absY;
+            in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+            lastTabletAbsX_ = absX;
+            lastTabletAbsY_ = absY;
+            hasLastTablet_ = true;
+        }
+
+        auto pushBtn = [&](BYTE mask, DWORD downFlag, DWORD upFlag) {
+            bool wasDown = (prev & mask) != 0;
+            bool isDown = (buttons & mask) != 0;
+            if (wasDown != isDown && count < 5) {
+                INPUT& in = inputs[count++];
+                in = INPUT{};
+                in.type = INPUT_MOUSE;
+                in.mi.dwFlags = isDown ? downFlag : upFlag;
+            }
+        };
+
+        pushBtn(0x01, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+        pushBtn(0x02, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+        pushBtn(0x04, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
+
+        prevMouseButtons_ = buttons;
+        if (count > 0) {
+            SendInput(count, inputs, sizeof(INPUT));
+        }
+    }
+
     BYTE prevMouseButtons_ = 0;
     BYTE prevMods_ = 0;
     std::array<BYTE, 6> prevKeys_{};
+    bool hasPendingMouse_ = false;
+    BYTE pendingMouseButtons_ = 0;
+    int32_t pendingMouseDx_ = 0;
+    int32_t pendingMouseDy_ = 0;
+    int32_t pendingMouseWheel_ = 0;
+    bool hasPendingTablet_ = false;
+    BYTE pendingTabletButtons_ = 0;
+    uint16_t pendingTabletX_ = 0;
+    uint16_t pendingTabletY_ = 0;
+    bool hasLastTablet_ = false;
+    LONG lastTabletAbsX_ = 0;
+    LONG lastTabletAbsY_ = 0;
 };
 
 struct HidGamepadCandidate {
@@ -1057,7 +1151,7 @@ static void dispatchV2Payload(
 
         case V2_TYPE_MOUSE:
             if (len >= 4) {
-                injector.applyMouseReport(payload);
+                injector.queueMouseReport(payload);
             }
             break;
 
@@ -1069,7 +1163,7 @@ static void dispatchV2Payload(
 
         case V2_TYPE_TABLET:
             if (len >= 5) {
-                injector.applyTabletReport(payload);
+                injector.queueTabletReport(payload);
             }
             break;
 
@@ -1172,6 +1266,9 @@ static SOCKET tryConnectUdpBridge(const std::string& ipStr, DWORD timeoutMs) {
     if (sock == INVALID_SOCKET) {
         return INVALID_SOCKET;
     }
+
+    int rcvBuf = 65536;
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf));
 
     if (connect(sock, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) != 0) {
         closesocket(sock);
@@ -1325,6 +1422,7 @@ static void runUdpBridgeSession(
                     offset += fsize;
                 }
             }
+            injector.flushPendingPointer();
             if (fatalErr) break;
         }
 
@@ -1454,6 +1552,9 @@ static SOCKET tryConnectTcpOnce(
 
     BOOL noDelay = TRUE;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
+
+    int rcvBuf = 65536;
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf));
 
     u_long nonBlocking = 1;
     ioctlsocket(sock, FIONBIO, &nonBlocking);
@@ -1613,38 +1714,43 @@ static void runTcpBridgeSession(
     GamepadCoalescer coalescer;
 
     auto drainStream = [&]() {
-        while (streamBuf.size() >= 5) {
-            if (streamBuf[0] != V2_HEADER_0 || streamBuf[1] != V2_HEADER_1) {
-                auto it = std::find(streamBuf.begin() + 1, streamBuf.end(), V2_HEADER_0);
-                streamBuf.erase(streamBuf.begin(), it);
+        size_t pos = 0;
+        const size_t totalAvail = streamBuf.size();
+        while (totalAvail - pos >= 5) {
+            if (streamBuf[pos] != V2_HEADER_0 || streamBuf[pos + 1] != V2_HEADER_1) {
+                ++pos;
                 continue;
             }
-            const BYTE len = streamBuf[3];
+            const BYTE len = streamBuf[pos + 3];
             if (len > 16) {
-                streamBuf.erase(streamBuf.begin());
+                ++pos;
                 continue;
             }
             const size_t total = 5 + static_cast<size_t>(len);
-            if (streamBuf.size() < total) {
+            if (totalAvail - pos < total) {
                 break;
             }
             size_t validatedSize = 0;
-            if (!validateV2Frame(streamBuf.data(), streamBuf.size(), validatedSize)) {
-                streamBuf.erase(streamBuf.begin());
+            if (!validateV2Frame(streamBuf.data() + pos, totalAvail - pos, validatedSize)) {
+                ++pos;
                 continue;
             }
             bool sawPong = false;
             dispatchV2Payload(
-                streamBuf[2],
-                streamBuf.data() + 4,
+                streamBuf[pos + 2],
+                streamBuf.data() + pos + 4,
                 len,
                 vigem,
                 injector,
                 coalescer,
                 sawPong
             );
-            streamBuf.erase(streamBuf.begin(), streamBuf.begin() + validatedSize);
+            pos += validatedSize;
         }
+        if (pos > 0) {
+            streamBuf.erase(streamBuf.begin(), streamBuf.begin() + pos);
+        }
+        injector.flushPendingPointer();
     };
 
     drainStream();
@@ -2295,6 +2401,7 @@ static int listGamepads() {
 
 int main(int argc, char** argv) {
     ScopedTimerResolution timerRes(1);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     WSADATA wsaData{};
     bool wsaInitialized = (WSAStartup(MAKEWORD(2, 2), &wsaData) == 0);
 

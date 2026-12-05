@@ -15,6 +15,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +107,27 @@ class BluetoothHidManager(
     private var triedRegisterWithQos = false
 
     @Volatile
+    private var registeredWithQos = false
+
+    @Volatile
+    private var qosRejectedForSession = false
+
+    @Volatile
+    private var pendingQosFallbackReconnect = false
+
+    @Volatile
+    private var userInitiatedDisconnect = false
+
+    @Volatile
+    private var connectedAtMs = 0L
+
+    @Volatile
+    private var lastHostAddress: String? = null
+
+    @Volatile
+    private var autoReregisterAttempts = 0
+
+    @Volatile
     private var hidDevice: BluetoothHidDevice? = null
 
     @Volatile
@@ -120,6 +142,15 @@ class BluetoothHidManager(
     @Volatile
     private var pendingConnectAddress: String? = null
 
+    private val hidIpcLock = Any()
+    private var consecutiveSendFailures = 0
+    private var sendBackoffUntilNs = 0L
+    private var lastMouseButtons = 0
+    private val kbdSendBuf = ByteArray(8)
+    private val mouseSendBuf = ByteArray(4)
+    private val gamepadSendBuf = ByteArray(9)
+    private val tabletSendBuf = ByteArray(5)
+
     @Volatile
     private var lastKeyboardReport = ByteArray(8)
 
@@ -127,7 +158,13 @@ class BluetoothHidManager(
     private var lastGamepadReport = HidDescriptors.GAMEPAD_NEUTRAL_REPORT.copyOf()
 
     @Volatile
-    private var lastTabletReport = ByteArray(5)
+    private var lastTabletReport = byteArrayOf(
+        0x00,
+        ((HidDescriptors.TABLET_MAX_COORD / 2) and 0xFF).toByte(),
+        (((HidDescriptors.TABLET_MAX_COORD / 2) ushr 8) and 0xFF).toByte(),
+        ((HidDescriptors.TABLET_MAX_COORD / 2) and 0xFF).toByte(),
+        (((HidDescriptors.TABLET_MAX_COORD / 2) ushr 8) and 0xFF).toByte()
+    )
 
     @Volatile
     private var receiverRegistered = false
@@ -148,13 +185,16 @@ class BluetoothHidManager(
             }
 
             hidDevice = device
-            registerHidApp(device, allowQos = true)
+            registerHidApp(device, allowQos = !qosRejectedForSession)
         }
 
         override fun onServiceDisconnected(profile: Int) {
             if (profile != BluetoothProfile.HID_DEVICE) return
             isRequestingProxy = false
             triedRegisterWithQos = false
+            registeredWithQos = false
+            pendingQosFallbackReconnect = false
+            connectedAtMs = 0L
 
             val hadHost = connectedDevice != null
             hidDevice = null
@@ -176,6 +216,39 @@ class BluetoothHidManager(
 
             if (registered) {
                 triedRegisterWithQos = false
+                val hd = hidDevice
+                val existingHost = when {
+                    pluggedDevice != null &&
+                        hd != null &&
+                        try {
+                            hd.getConnectionState(pluggedDevice) == BluetoothProfile.STATE_CONNECTED
+                        } catch (_: Exception) {
+                            false
+                        } -> pluggedDevice
+                    hd != null && connectedDevice == null -> try {
+                        hd.connectedDevices?.firstOrNull()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    else -> null
+                }
+
+                if (existingHost != null && connectedDevice == null) {
+                    pendingConnectAddress = null
+                    connectingDevice = null
+                    connectedDevice = existingHost
+                    lastHostAddress = existingHost.address
+                    connectedAtMs = SystemClock.elapsedRealtime()
+                    autoReregisterAttempts = 0
+                    synchronized(hidIpcLock) {
+                        consecutiveSendFailures = 0
+                        sendBackoffUntilNs = 0L
+                    }
+                    refreshState(explicitState = BluetoothHidState.CONNECTED)
+                    onHostConnected(existingHost)
+                    return
+                }
+
                 val targetAddress = pendingConnectAddress
                 pendingConnectAddress = null
                 if (targetAddress != null) {
@@ -184,17 +257,39 @@ class BluetoothHidManager(
                     refreshState()
                 }
             } else {
+                val reconnectAddr = pendingConnectAddress
+                    ?: connectedDevice?.address
+                    ?: connectingDevice?.address
+                    ?: lastHostAddress
                 val hadHost = connectedDevice != null
                 connectedDevice = null
                 connectingDevice = null
+                connectedAtMs = 0L
                 if (hadHost) {
                     onHostDisconnected()
                 }
 
-                // If the OEM BT stack rejected QoS asynchronously, retry once without QoS
+                // If the OEM BT stack rejected QoS asynchronously, retry cleanly without QoS
                 val hd = hidDevice
-                if (wantActive && triedRegisterWithQos && hd != null) {
+                if (wantActive && (triedRegisterWithQos || registeredWithQos || pendingQosFallbackReconnect) && hd != null) {
+                    qosRejectedForSession = true
                     triedRegisterWithQos = false
+                    registeredWithQos = false
+                    pendingQosFallbackReconnect = false
+                    if (reconnectAddr != null) {
+                        pendingConnectAddress = reconnectAddr
+                    }
+                    refreshState(explicitState = BluetoothHidState.REGISTERING)
+                    registerHidApp(hd, allowQos = false)
+                    return
+                }
+
+                if (wantActive && !userInitiatedDisconnect && autoReregisterAttempts < 1 && hd != null) {
+                    autoReregisterAttempts++
+                    if (reconnectAddr != null) {
+                        pendingConnectAddress = reconnectAddr
+                    }
+                    refreshState(explicitState = BluetoothHidState.REGISTERING)
                     registerHidApp(hd, allowQos = false)
                     return
                 }
@@ -211,6 +306,7 @@ class BluetoothHidManager(
             }
         }
 
+        @SuppressLint("MissingPermission")
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
             when (state) {
                 BluetoothProfile.STATE_CONNECTING -> {
@@ -221,6 +317,14 @@ class BluetoothHidManager(
                 BluetoothProfile.STATE_CONNECTED -> {
                     connectingDevice = null
                     connectedDevice = device
+                    lastHostAddress = device.address
+                    connectedAtMs = SystemClock.elapsedRealtime()
+                    userInitiatedDisconnect = false
+                    autoReregisterAttempts = 0
+                    synchronized(hidIpcLock) {
+                        consecutiveSendFailures = 0
+                        sendBackoffUntilNs = 0L
+                    }
                     refreshState(explicitState = BluetoothHidState.CONNECTED)
                     onHostConnected(device)
                 }
@@ -229,10 +333,47 @@ class BluetoothHidManager(
                     if (connectingDevice?.address == device.address) {
                         connectingDevice = null
                     }
-                    if (connectedDevice?.address == device.address) {
+                    val wasConnected = connectedDevice?.address == device.address
+                    val durationMs = if (connectedAtMs > 0L) {
+                        SystemClock.elapsedRealtime() - connectedAtMs
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                    if (wasConnected) {
                         connectedDevice = null
+                        connectedAtMs = 0L
                         onHostDisconnected()
                     }
+
+                    if (wantActive &&
+                        !userInitiatedDisconnect &&
+                        registeredWithQos &&
+                        !qosRejectedForSession &&
+                        wasConnected &&
+                        durationMs < 15_000L
+                    ) {
+                        qosRejectedForSession = true
+                        pendingQosFallbackReconnect = true
+                        pendingConnectAddress = device.address
+                        registeredWithQos = false
+                        connectedAtMs = 0L
+                        refreshState(explicitState = BluetoothHidState.REGISTERING)
+                        val hd = hidDevice
+                        val unregistered = if (hd != null && checkAndCachePermissions()) {
+                            try {
+                                hd.unregisterApp()
+                            } catch (_: Exception) {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                        if (!unregistered && hd != null) {
+                            registerHidApp(hd, allowQos = false)
+                        }
+                        return
+                    }
+
                     refreshState()
                 }
 
@@ -247,29 +388,34 @@ class BluetoothHidManager(
             val hd = hidDevice ?: return
             if (!checkAndCachePermissions()) return
 
-            when {
-                type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
-                    id.toInt() == HidDescriptors.REPORT_ID_KEYBOARD -> {
-                    hd.replyReport(device, type, id, lastKeyboardReport.copyOf())
-                }
+            synchronized(hidIpcLock) {
+                try {
+                    when {
+                        type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
+                            id.toInt() == HidDescriptors.REPORT_ID_KEYBOARD -> {
+                            hd.replyReport(device, type, id, lastKeyboardReport.copyOf())
+                        }
 
-                type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
-                    id.toInt() == HidDescriptors.REPORT_ID_MOUSE -> {
-                    hd.replyReport(device, type, id, ByteArray(4))
-                }
+                        type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
+                            id.toInt() == HidDescriptors.REPORT_ID_MOUSE -> {
+                            hd.replyReport(device, type, id, byteArrayOf(lastMouseButtons.toByte(), 0, 0, 0))
+                        }
 
-                type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
-                    id.toInt() == HidDescriptors.REPORT_ID_GAMEPAD -> {
-                    hd.replyReport(device, type, id, lastGamepadReport.copyOf())
-                }
+                        type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
+                            id.toInt() == HidDescriptors.REPORT_ID_GAMEPAD -> {
+                            hd.replyReport(device, type, id, lastGamepadReport.copyOf())
+                        }
 
-                type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
-                    id.toInt() == HidDescriptors.REPORT_ID_TABLET -> {
-                    hd.replyReport(device, type, id, lastTabletReport.copyOf())
-                }
+                        type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
+                            id.toInt() == HidDescriptors.REPORT_ID_TABLET -> {
+                            hd.replyReport(device, type, id, lastTabletReport.copyOf())
+                        }
 
-                else -> {
-                    hd.reportError(device, BluetoothHidDevice.ERROR_RSP_INVALID_RPT_ID)
+                        else -> {
+                            hd.reportError(device, BluetoothHidDevice.ERROR_RSP_INVALID_RPT_ID)
+                        }
+                    }
+                } catch (_: Exception) {
                 }
             }
         }
@@ -279,7 +425,12 @@ class BluetoothHidManager(
             val hd = hidDevice ?: return
             if (!checkAndCachePermissions()) return
 
-            hd.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+            synchronized(hidIpcLock) {
+                try {
+                    hd.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+                } catch (_: Exception) {
+                }
+            }
             if (type == BluetoothHidDevice.REPORT_TYPE_OUTPUT &&
                 id.toInt() == HidDescriptors.REPORT_ID_KEYBOARD &&
                 data != null &&
@@ -288,6 +439,10 @@ class BluetoothHidManager(
                 val capsLockOn = (data[0].toInt() and 0x02) != 0
                 onHostCapsLockChanged?.invoke(capsLockOn)
             }
+        }
+
+        override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
+            // Protocol changes are managed by the Android Bluetooth HID stack.
         }
 
         override fun onInterruptData(device: BluetoothDevice, reportId: Byte, data: ByteArray?) {
@@ -306,6 +461,7 @@ class BluetoothHidManager(
             }
             if (connectedDevice?.address == device.address) {
                 connectedDevice = null
+                connectedAtMs = 0L
                 onHostDisconnected()
             }
             refreshState()
@@ -327,6 +483,9 @@ class BluetoothHidManager(
                         wantActive = false
                         isRequestingProxy = false
                         triedRegisterWithQos = false
+                        registeredWithQos = false
+                        pendingQosFallbackReconnect = false
+                        connectedAtMs = 0L
                         isAppRegistered = false
                         hidDevice = null
                         connectedDevice = null
@@ -448,6 +607,8 @@ class BluetoothHidManager(
         }
 
         wantActive = true
+        userInitiatedDisconnect = false
+        autoReregisterAttempts = 0
         if (autoConnectAddress != null) {
             pendingConnectAddress = autoConnectAddress
         }
@@ -466,7 +627,7 @@ class BluetoothHidManager(
 
         if (existingHid != null) {
             refreshState(explicitState = BluetoothHidState.REGISTERING)
-            registerHidApp(existingHid, allowQos = true)
+            registerHidApp(existingHid, allowQos = !qosRejectedForSession)
             return
         }
 
@@ -507,26 +668,33 @@ class BluetoothHidManager(
         var ok = false
         var lastException: Exception? = null
 
-        if (allowQos) {
+        if (allowQos && !qosRejectedForSession) {
             val outQos = BluetoothHidDeviceAppQosSettings(
                 BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT,
-                2400,
-                64,
-                0,
+                800,
+                16,
+                800,
                 11250,
                 BluetoothHidDeviceAppQosSettings.MAX
             )
             triedRegisterWithQos = true
+            registeredWithQos = true
             ok = try {
                 device.registerApp(sdp, null, outQos, callbackExecutor, hidCallback)
             } catch (e: Exception) {
                 lastException = e
                 false
             }
+            if (!ok) {
+                qosRejectedForSession = true
+                triedRegisterWithQos = false
+                registeredWithQos = false
+            }
         }
 
         if (!ok) {
             triedRegisterWithQos = false
+            registeredWithQos = false
             ok = try {
                 device.registerApp(sdp, null, null, callbackExecutor, hidCallback)
             } catch (e: Exception) {
@@ -538,6 +706,7 @@ class BluetoothHidManager(
         if (!ok) {
             wantActive = false
             pendingConnectAddress = null
+            pendingQosFallbackReconnect = false
             isAppRegistered = false
             val msg = if (lastException != null) {
                 "Bluetooth HID registration failed: ${lastException.message}"
@@ -566,6 +735,8 @@ class BluetoothHidManager(
             refreshState(explicitState = BluetoothHidState.BLUETOOTH_OFF)
             return
         }
+
+        userInitiatedDisconnect = false
 
         val hd = hidDevice
         if (hd == null || !isAppRegistered) {
@@ -623,6 +794,7 @@ class BluetoothHidManager(
     @SuppressLint("MissingPermission")
     fun disconnectHost() {
         if (!checkAndCachePermissions()) return
+        userInitiatedDisconnect = true
         val hd = hidDevice ?: return
         val target = connectedDevice ?: connectingDevice ?: return
         try {
@@ -634,8 +806,15 @@ class BluetoothHidManager(
     @SuppressLint("MissingPermission")
     fun stop() {
         wantActive = false
+        userInitiatedDisconnect = true
         isRequestingProxy = false
         triedRegisterWithQos = false
+        registeredWithQos = false
+        qosRejectedForSession = false
+        pendingQosFallbackReconnect = false
+        connectedAtMs = 0L
+        lastHostAddress = null
+        autoReregisterAttempts = 0
         pendingConnectAddress = null
         connectingDevice = null
 
@@ -665,9 +844,16 @@ class BluetoothHidManager(
         hidDevice = null
         isAppRegistered = false
         connectedDevice = null
-        lastKeyboardReport = ByteArray(8)
-        HidDescriptors.GAMEPAD_NEUTRAL_REPORT.copyInto(lastGamepadReport)
-        lastTabletReport = ByteArray(5)
+        synchronized(hidIpcLock) {
+            consecutiveSendFailures = 0
+            sendBackoffUntilNs = 0L
+            lastMouseButtons = 0
+            lastKeyboardReport = ByteArray(8)
+            HidDescriptors.GAMEPAD_NEUTRAL_REPORT.copyInto(lastGamepadReport)
+            val centerLo = ((HidDescriptors.TABLET_MAX_COORD / 2) and 0xFF).toByte()
+            val centerHi = (((HidDescriptors.TABLET_MAX_COORD / 2) ushr 8) and 0xFF).toByte()
+            lastTabletReport = byteArrayOf(0x00, centerLo, centerHi, centerLo, centerHi)
+        }
 
         if (hadHost) {
             onHostDisconnected()
@@ -677,19 +863,31 @@ class BluetoothHidManager(
 
     @SuppressLint("MissingPermission")
     fun sendKeyboardReport(report: ByteArray): Result<Unit> {
+        if (report.size != 8) {
+            return Result.failure(IllegalArgumentException("Invalid Bluetooth keyboard report size: ${report.size}"))
+        }
         val hd = hidDevice
             ?: return Result.failure(IllegalStateException("Bluetooth HID service is not active."))
+        if (!isAppRegistered) {
+            return Result.failure(IllegalStateException("Bluetooth HID service is not registered."))
+        }
         val host = connectedDevice
             ?: return Result.failure(IllegalStateException("No Bluetooth host is connected."))
         if (!hasPermissionsCached) {
             return Result.failure(SecurityException("Bluetooth permission not granted."))
         }
 
-        lastKeyboardReport = report.copyOf()
-        val ok = try {
-            hd.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, report)
-        } catch (e: Exception) {
-            return Result.failure(e)
+        val ok = synchronized(hidIpcLock) {
+            if (connectedDevice !== host || !isAppRegistered) {
+                return@synchronized false
+            }
+            report.copyInto(lastKeyboardReport)
+            report.copyInto(kbdSendBuf)
+            try {
+                hd.sendReport(host, HidDescriptors.REPORT_ID_KEYBOARD, kbdSendBuf)
+            } catch (e: Exception) {
+                return Result.failure(e)
+            }
         }
 
         return if (ok) {
@@ -701,43 +899,95 @@ class BluetoothHidManager(
 
     @SuppressLint("MissingPermission")
     fun sendMouseReport(report: ByteArray) {
+        if (report.size < 4) return
         val hd = hidDevice ?: return
         val host = connectedDevice ?: return
-        if (!hasPermissionsCached) return
+        if (!isAppRegistered || !hasPermissionsCached) return
 
-        try {
-            hd.sendReport(host, HidDescriptors.REPORT_ID_MOUSE, report)
-        } catch (_: Exception) {
+        synchronized(hidIpcLock) {
+            if (connectedDevice !== host || !isAppRegistered) return
+            val buttons = report[0].toInt() and 0xFF
+            val buttonsChanged = (buttons != lastMouseButtons)
+            val nowNs = System.nanoTime()
+            if (!buttonsChanged && nowNs < sendBackoffUntilNs) return
+
+            lastMouseButtons = buttons
+            report.copyInto(mouseSendBuf, destinationOffset = 0, startIndex = 0, endIndex = 4)
+            val ok = try {
+                hd.sendReport(host, HidDescriptors.REPORT_ID_MOUSE, mouseSendBuf)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                consecutiveSendFailures = 0
+                sendBackoffUntilNs = 0L
+            } else {
+                consecutiveSendFailures = minOf(consecutiveSendFailures + 1, 5)
+                sendBackoffUntilNs = System.nanoTime() + consecutiveSendFailures * 12_000_000L
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun sendGamepadReport(report: ByteArray) {
+        if (report.size < 9) return
         val hd = hidDevice ?: return
         val host = connectedDevice ?: return
-        if (!hasPermissionsCached) return
+        if (!isAppRegistered || !hasPermissionsCached) return
 
-        if (report.size == lastGamepadReport.size) {
-            report.copyInto(lastGamepadReport)
-        }
-        try {
-            hd.sendReport(host, HidDescriptors.REPORT_ID_GAMEPAD, report)
-        } catch (_: Exception) {
+        synchronized(hidIpcLock) {
+            if (connectedDevice !== host || !isAppRegistered) return
+            val buttonsChanged =
+                report[0] != lastGamepadReport[0] ||
+                    report[1] != lastGamepadReport[1] ||
+                    report[2] != lastGamepadReport[2]
+            val nowNs = System.nanoTime()
+            if (!buttonsChanged && nowNs < sendBackoffUntilNs) return
+
+            report.copyInto(lastGamepadReport, destinationOffset = 0, startIndex = 0, endIndex = 9)
+            report.copyInto(gamepadSendBuf, destinationOffset = 0, startIndex = 0, endIndex = 9)
+            val ok = try {
+                hd.sendReport(host, HidDescriptors.REPORT_ID_GAMEPAD, gamepadSendBuf)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                consecutiveSendFailures = 0
+                sendBackoffUntilNs = 0L
+            } else {
+                consecutiveSendFailures = minOf(consecutiveSendFailures + 1, 5)
+                sendBackoffUntilNs = System.nanoTime() + consecutiveSendFailures * 12_000_000L
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun sendTabletReport(report: ByteArray) {
+        if (report.size < 5) return
         val hd = hidDevice ?: return
         val host = connectedDevice ?: return
-        if (!hasPermissionsCached) return
+        if (!isAppRegistered || !hasPermissionsCached) return
 
-        if (report.size == lastTabletReport.size) {
-            report.copyInto(lastTabletReport)
-        }
-        try {
-            hd.sendReport(host, HidDescriptors.REPORT_ID_TABLET, report)
-        } catch (_: Exception) {
+        synchronized(hidIpcLock) {
+            if (connectedDevice !== host || !isAppRegistered) return
+            val buttonsChanged = (report[0] != lastTabletReport[0])
+            val nowNs = System.nanoTime()
+            if (!buttonsChanged && nowNs < sendBackoffUntilNs) return
+
+            report.copyInto(lastTabletReport, destinationOffset = 0, startIndex = 0, endIndex = 5)
+            report.copyInto(tabletSendBuf, destinationOffset = 0, startIndex = 0, endIndex = 5)
+            val ok = try {
+                hd.sendReport(host, HidDescriptors.REPORT_ID_TABLET, tabletSendBuf)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                consecutiveSendFailures = 0
+                sendBackoffUntilNs = 0L
+            } else {
+                consecutiveSendFailures = minOf(consecutiveSendFailures + 1, 5)
+                sendBackoffUntilNs = System.nanoTime() + consecutiveSendFailures * 12_000_000L
+            }
         }
     }
 

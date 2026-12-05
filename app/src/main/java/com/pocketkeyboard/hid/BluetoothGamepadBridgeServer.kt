@@ -81,7 +81,9 @@ class BluetoothGamepadBridgeServer(
         if (report.size < 9) return
         var failedSocket: BluetoothSocket? = null
         synchronized(writeLock) {
-            val out = activeOutputStream ?: return
+            val sock = activeClientSocket
+            val out = activeOutputStream
+            if (sock == null || out == null || !sock.isConnected) return
             frameBuf[0] = FRAME_HEADER_0
             frameBuf[1] = FRAME_HEADER_1
             var xor = 0
@@ -95,6 +97,10 @@ class BluetoothGamepadBridgeServer(
                 out.write(frameBuf, 0, FRAME_SIZE)
                 out.flush()
             } catch (_: IOException) {
+                failedSocket = activeClientSocket
+                activeClientSocket = null
+                activeOutputStream = null
+            } catch (_: RuntimeException) {
                 failedSocket = activeClientSocket
                 activeClientSocket = null
                 activeOutputStream = null
@@ -180,6 +186,13 @@ class BluetoothGamepadBridgeServer(
             } catch (_: SecurityException) {
                 break
             } catch (_: IOException) {
+                if (!running) break
+                try {
+                    Thread.sleep(500L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            } catch (_: RuntimeException) {
                 if (!running) break
                 try {
                     Thread.sleep(500L)

@@ -334,6 +334,7 @@ class UsbBridgeServer(
         try {
             socket.tcpNoDelay = true
             socket.trafficClass = 0x10 // IPTOS_LOWDELAY
+            socket.sendBufferSize = 65536
         } catch (_: Exception) { }
 
         val out = try {
@@ -473,6 +474,9 @@ class UsbBridgeServer(
                 ds.bind(InetSocketAddress(PORT))
                 ds.soTimeout = 500
                 ds.trafficClass = 0x10 // IPTOS_LOWDELAY
+                try {
+                    ds.sendBufferSize = 65536
+                } catch (_: Exception) { }
 
                 synchronized(stateLock) {
                     if (!running) {

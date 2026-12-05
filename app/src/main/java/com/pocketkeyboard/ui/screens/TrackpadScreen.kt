@@ -2,7 +2,6 @@ package com.pocketkeyboard.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +17,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -160,7 +162,7 @@ fun TrackpadPanel(
                             var hadMultiTouch = false
 
                             while (true) {
-                                val event = awaitPointerEvent()
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val pressed = event.changes.filter { it.pressed }
 
                                 if (pressed.isNotEmpty() && maxPointers == 0) {
@@ -207,7 +209,9 @@ fun TrackpadPanel(
                                         if (delta.x != 0f || delta.y != 0f) {
                                             totalTravel += abs(delta.x) + abs(delta.y)
                                             val speed = hypot(delta.x, delta.y)
-                                            val accel = (0.85f + (speed * 0.045f)).coerceIn(0.85f, 1.85f)
+                                            val dtMs = (change.uptimeMillis - change.previousUptimeMillis).coerceIn(1L, 50L)
+                                            val normSpeed = speed * (16f / dtMs.toFloat())
+                                            val accel = (0.85f + (normSpeed * 0.045f)).coerceIn(0.85f, 1.85f)
                                             val gain = currentSensitivity * accel
                                             remX += delta.x * gain
                                             remY += delta.y * gain
@@ -311,6 +315,17 @@ private fun MouseButton(
 ) {
     val haptic = LocalHapticFeedback.current
     var isPressed by remember { mutableStateOf(false) }
+    val currentOnPressDown by rememberUpdatedState(onPressDown)
+    val currentOnReleaseUp by rememberUpdatedState(onReleaseUp)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isPressed) {
+                isPressed = false
+                currentOnReleaseUp()
+            }
+        }
+    }
 
     val bgColor = when {
         !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -329,17 +344,40 @@ private fun MouseButton(
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                detectTapGestures(
-                    onPress = {
-                        isPressed = true
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPressDown()
-                        tryAwaitRelease()
+                if (!enabled) {
+                    if (isPressed) {
                         isPressed = false
-                        onReleaseUp()
+                        currentOnReleaseUp()
                     }
-                )
+                    return@pointerInput
+                }
+                awaitPointerEventScope {
+                    var activeId: PointerId? = null
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val currentId = activeId
+                        if (currentId == null) {
+                            val down = event.changes.firstOrNull { it.pressed }
+                            if (down != null) {
+                                activeId = down.id
+                                isPressed = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnPressDown()
+                                down.consume()
+                            }
+                        } else {
+                            val tracked = event.changes.firstOrNull { it.id == currentId }
+                            if (tracked == null || !tracked.pressed) {
+                                activeId = null
+                                isPressed = false
+                                currentOnReleaseUp()
+                                tracked?.consume()
+                            } else {
+                                tracked.consume()
+                            }
+                        }
+                    }
+                }
             },
         contentAlignment = Alignment.Center
     ) {
