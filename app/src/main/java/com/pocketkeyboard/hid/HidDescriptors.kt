@@ -12,6 +12,9 @@ object HidDescriptors {
     const val REPORT_ID_KEYBOARD = 1
     const val REPORT_ID_MOUSE = 2
     const val REPORT_ID_GAMEPAD = 3
+    const val REPORT_ID_TABLET = 4
+
+    const val TABLET_MAX_COORD = 32767
 
     // Standard USB HID Boot Keyboard Report Descriptor (63 bytes, 8-byte report)
     val USB_KEYBOARD_REPORT_DESCRIPTOR = byteArrayOf(
@@ -134,11 +137,46 @@ object HidDescriptors {
         0x00, 0x00
     )
 
-    // Composite Bluetooth HID descriptor (203 bytes: 65 Keyboard + 54 Mouse + 84 Gamepad)
+    // Standard USB HID Absolute Pointer / Graphics Tablet Report Descriptor (56 bytes, 5-byte report)
+    // [0] Buttons (bit 0=Left/Pen Tip, bit 1=Right, bit 2=Middle),
+    // [1..2] X (0..32767 little-endian), [3..4] Y (0..32767 little-endian)
+    val USB_TABLET_REPORT_DESCRIPTOR = byteArrayOf(
+        0x05, 0x01,                      // Usage Page (Generic Desktop)
+        0x09, 0x02,                      // Usage (Mouse)
+        0xA1.toByte(), 0x01,             // Collection (Application)
+        0x09, 0x01,                      //   Usage (Pointer)
+        0xA1.toByte(), 0x00,             //   Collection (Physical)
+        0x05, 0x09,                      //     Usage Page (Buttons)
+        0x19, 0x01,                      //     Usage Minimum (1)
+        0x29, 0x03,                      //     Usage Maximum (3)
+        0x15, 0x00,                      //     Logical Minimum (0)
+        0x25, 0x01,                      //     Logical Maximum (1)
+        0x95.toByte(), 0x03,             //     Report Count (3)
+        0x75, 0x01,                      //     Report Size (1)
+        0x81.toByte(), 0x02,             //     Input (Data, Variable, Absolute)
+        0x95.toByte(), 0x01,             //     Report Count (1)
+        0x75, 0x05,                      //     Report Size (5)
+        0x81.toByte(), 0x01,             //     Input (Constant) - 5-bit padding
+        0x05, 0x01,                      //     Usage Page (Generic Desktop)
+        0x09, 0x30,                      //     Usage (X)
+        0x09, 0x31,                      //     Usage (Y)
+        0x15, 0x00,                      //     Logical Minimum (0)
+        0x26, 0xFF.toByte(), 0x7F,       //     Logical Maximum (32767)
+        0x35, 0x00,                      //     Physical Minimum (0)
+        0x46, 0xFF.toByte(), 0x7F,       //     Physical Maximum (32767)
+        0x75, 0x10,                      //     Report Size (16)
+        0x95.toByte(), 0x02,             //     Report Count (2)
+        0x81.toByte(), 0x02,             //     Input (Data, Variable, Absolute)
+        0xC0.toByte(),                   //   End Collection (Physical)
+        0xC0.toByte()                    // End Collection (Application)
+    )
+
+    // Composite Bluetooth HID descriptor (261 bytes: 65 Keyboard + 54 Mouse + 84 Gamepad + 58 Tablet)
     val BLUETOOTH_COMBO_REPORT_DESCRIPTOR: ByteArray =
         insertReportId(USB_KEYBOARD_REPORT_DESCRIPTOR, REPORT_ID_KEYBOARD) +
             insertReportId(USB_MOUSE_REPORT_DESCRIPTOR, REPORT_ID_MOUSE) +
-            insertReportId(USB_GAMEPAD_REPORT_DESCRIPTOR, REPORT_ID_GAMEPAD)
+            insertReportId(USB_GAMEPAD_REPORT_DESCRIPTOR, REPORT_ID_GAMEPAD) +
+            insertReportId(USB_TABLET_REPORT_DESCRIPTOR, REPORT_ID_TABLET)
 
     /**
      * Inserts a HID Report ID item (0x85, id) immediately after the top-level

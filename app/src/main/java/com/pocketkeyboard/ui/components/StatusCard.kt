@@ -37,7 +37,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -52,7 +51,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Locale
 import com.pocketkeyboard.hid.BluetoothHidSnapshot
 import com.pocketkeyboard.hid.BluetoothHidState
 import com.pocketkeyboard.hid.GadgetBackend
@@ -63,12 +61,11 @@ import com.pocketkeyboard.ui.theme.ArmedGreen
 import com.pocketkeyboard.ui.theme.DisarmedRed
 import com.pocketkeyboard.ui.theme.WarningAmber
 import com.pocketkeyboard.viewmodel.ConnectionStatus
-import com.pocketkeyboard.viewmodel.ControllerStyle
 import com.pocketkeyboard.viewmodel.TransportMode
 
 /**
- * Dedicated Connect page for switching between No-Root Bluetooth HID and Root USB HID,
- * pairing/connecting hosts, and configuring keyboard/trackpad options.
+ * Dedicated Connect page for switching between No-Root Bluetooth HID, USB Bridge, and Root USB HID,
+ * and pairing/connecting hosts.
  */
 @Composable
 fun StatusCard(
@@ -79,10 +76,6 @@ fun StatusCard(
     rootAvailable: Boolean,
     gadgetEnvironment: GadgetEnvironment?,
     hidArmed: Boolean,
-    holdModifiersMode: Boolean,
-    verticalKeyboardTrackpad: Boolean,
-    trackpadSensitivity: Float,
-    controllerStyle: ControllerStyle,
     connectionStatus: ConnectionStatus,
     isLoading: Boolean,
     errorMessage: String?,
@@ -99,10 +92,6 @@ fun StatusCard(
     onRefreshUsbBridge: () -> Unit,
     onOpenTetherSettings: () -> Unit,
     onToggleHid: (Boolean) -> Unit,
-    onToggleHoldModifiers: (Boolean) -> Unit,
-    onToggleVerticalKeyboardTrackpad: (Boolean) -> Unit,
-    onTrackpadSensitivityChange: (Float) -> Unit,
-    onSelectControllerStyle: (ControllerStyle) -> Unit,
     onRefreshEnvironment: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -159,179 +148,6 @@ fun StatusCard(
                     onToggleHid = onToggleHid,
                     onRefreshEnvironment = onRefreshEnvironment
                 )
-            }
-        }
-
-        // Modifier key behavior card (Toggle vs Hold)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Modifier Key Mode",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (holdModifiersMode) {
-                            "Hold (Momentary): Shift, Ctrl, Alt, Win stay pressed only while held"
-                        } else {
-                            "Toggle (Sticky): Tap Shift, Ctrl, Alt, Win once to lock, again to release"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Switch(
-                        checked = holdModifiersMode,
-                        onCheckedChange = onToggleHoldModifiers
-                    )
-                    Text(
-                        text = if (holdModifiersMode) "HOLD" else "TOGGLE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        // Portrait Full Keyboard trackpad toggle card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Enable trackpad on vertical full keyboard",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Shows a trackpad below Full Keyboard in portrait mode instead of stretching keys",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = verticalKeyboardTrackpad,
-                    onCheckedChange = onToggleVerticalKeyboardTrackpad
-                )
-            }
-        }
-
-        // Trackpad pointer sensitivity slider card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Trackpad Sensitivity",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.2fx", trackpadSensitivity),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Slider(
-                    value = trackpadSensitivity,
-                    onValueChange = onTrackpadSensitivityChange,
-                    valueRange = 0.5f..2.5f,
-                    steps = 7
-                )
-            }
-        }
-
-        // Controller layout card (Xbox vs PS5)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Controller Layout",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "Choose button labels on the Gamepad tab. Run PocketPadXboxBridge.exe on Windows to connect wirelessly via Bluetooth Direct Bridge (works even with old pairings) or USB/BT HID for Xbox 360 (XInput) support.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (controllerStyle == ControllerStyle.XBOX) {
-                        Button(
-                            onClick = { onSelectControllerStyle(ControllerStyle.XBOX) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Xbox (A B X Y)")
-                        }
-                        OutlinedButton(
-                            onClick = { onSelectControllerStyle(ControllerStyle.PS5) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("PS5 (✕ ○ □ △)")
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { onSelectControllerStyle(ControllerStyle.XBOX) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Xbox (A B X Y)")
-                        }
-                        Button(
-                            onClick = { onSelectControllerStyle(ControllerStyle.PS5) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("PS5 (✕ ○ □ △)")
-                        }
-                    }
-                }
             }
         }
     }
@@ -1251,6 +1067,10 @@ private fun UsbRootStatusSection(
             )
             Text(
                 text = "Gamepad Node: ${gadgetEnvironment?.gamepadDevicePath ?: "Created when armed"}",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                text = "Tablet Node: ${gadgetEnvironment?.tabletDevicePath ?: "Created when armed (if 4 endpoints)"}",
                 style = MaterialTheme.typography.bodySmall
             )
             if (gadgetEnvironment?.hasGadgetFs == true) {

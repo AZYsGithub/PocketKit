@@ -1,0 +1,558 @@
+package com.pocketkeyboard.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.pocketkeyboard.viewmodel.ControllerStyle
+import com.pocketkeyboard.viewmodel.FocusUnlockKey
+import com.pocketkeyboard.viewmodel.FourKeyBinding
+import com.pocketkeyboard.viewmodel.FourKeyCatalog
+import com.pocketkeyboard.viewmodel.TabletAspectMode
+import com.pocketkeyboard.viewmodel.TabletInputMode
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * Dedicated Settings page for Keyboard, Trackpad, Graphics Tablet, 4K Mode, Focus Lock, and Gamepad.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    holdModifiersMode: Boolean,
+    verticalKeyboardTrackpad: Boolean,
+    trackpadSensitivity: Float,
+    controllerStyle: ControllerStyle,
+    tabletInputMode: TabletInputMode,
+    tabletAreaScale: Float,
+    tabletAspectMode: TabletAspectMode,
+    showTabletButtons: Boolean,
+    fourKeyBindings: List<FourKeyBinding>,
+    fourKeyHaptics: Boolean,
+    fourKeyShowKeyNames: Boolean,
+    focusUnlockKey: FocusUnlockKey,
+    onToggleHoldModifiers: (Boolean) -> Unit,
+    onToggleVerticalKeyboardTrackpad: (Boolean) -> Unit,
+    onTrackpadSensitivityChange: (Float) -> Unit,
+    onSelectControllerStyle: (ControllerStyle) -> Unit,
+    onSelectTabletInputMode: (TabletInputMode) -> Unit,
+    onTabletAreaScaleChange: (Float) -> Unit,
+    onSelectTabletAspectMode: (TabletAspectMode) -> Unit,
+    onToggleShowTabletButtons: (Boolean) -> Unit,
+    onSetFourKeyBinding: (laneIndex: Int, FourKeyBinding) -> Unit,
+    onApplyFourKeyPreset: (List<FourKeyBinding>) -> Unit,
+    onToggleFourKeyHaptics: (Boolean) -> Unit,
+    onToggleFourKeyShowKeyNames: (Boolean) -> Unit,
+    onSelectFocusUnlockKey: (FocusUnlockKey) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var editingLaneIndex by remember { mutableStateOf<Int?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ── Keyboard & Trackpad Settings ──
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Keyboard & Trackpad",
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Modifier Key Mode",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = if (holdModifiersMode) {
+                                "Hold (Momentary): Shift, Ctrl, Alt, Win stay pressed only while held"
+                            } else {
+                                "Toggle (Sticky): Tap Shift, Ctrl, Alt, Win once to lock, again to release"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Switch(
+                            checked = holdModifiersMode,
+                            onCheckedChange = onToggleHoldModifiers
+                        )
+                        Text(
+                            text = if (holdModifiersMode) "HOLD" else "TOGGLE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Trackpad on vertical keyboard",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Shows a trackpad below Full Keyboard in portrait mode",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = verticalKeyboardTrackpad,
+                        onCheckedChange = onToggleVerticalKeyboardTrackpad
+                    )
+                }
+
+                HorizontalDivider()
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Trackpad Sensitivity",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", trackpadSensitivity),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = trackpadSensitivity,
+                        onValueChange = onTrackpadSensitivityChange,
+                        valueRange = 0.5f..2.5f,
+                        steps = 7
+                    )
+                }
+            }
+        }
+
+        // ── Graphics Tablet Settings ──
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Graphics Tablet (Absolute)",
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                Text(
+                    text = "Pen / Touch Behavior",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TabletInputMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = tabletInputMode == mode,
+                            onClick = { onSelectTabletInputMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = tabletInputMode.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Active Aspect Ratio",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TabletAspectMode.entries.forEach { aspect ->
+                        FilterChip(
+                            selected = tabletAspectMode == aspect,
+                            onClick = { onSelectTabletAspectMode(aspect) },
+                            label = { Text(aspect.label) }
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Active Area Size",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "${(tabletAreaScale * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = tabletAreaScale,
+                        onValueChange = onTabletAreaScaleChange,
+                        valueRange = 0.35f..1.0f,
+                        steps = 12
+                    )
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Show Left / Right buttons on Tablet",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Adds physical click buttons below the tablet area",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = showTabletButtons,
+                        onCheckedChange = onToggleShowTabletButtons
+                    )
+                }
+            }
+        }
+
+        // ── 4K Rhythm Mode Settings ──
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "4K Rhythm Mode",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Tap any lane below to customize its key binding (supports full 4-finger simultaneous rollover).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (i in 0..3) {
+                        val binding = fourKeyBindings.getOrNull(i) ?: FourKeyCatalog.DEFAULT_BINDINGS[i]
+                        OutlinedButton(
+                            onClick = { editingLaneIndex = i },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "K${i + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = binding.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Quick Presets",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FourKeyCatalog.PRESETS.forEach { (presetName, presetBindings) ->
+                        val isSelected = fourKeyBindings.map { it.id } == presetBindings.map { it.id }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onApplyFourKeyPreset(presetBindings) },
+                            label = { Text(presetName) }
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Show Key Labels on 4K Lanes",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = fourKeyShowKeyNames,
+                        onCheckedChange = onToggleFourKeyShowKeyNames
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Haptic Feedback in 4K Mode",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "Off by default for crisp rhythm timing",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = fourKeyHaptics,
+                        onCheckedChange = onToggleFourKeyHaptics
+                    )
+                }
+            }
+        }
+
+        // ── Focus / Lock Mode Settings ──
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Focus / Lock Mode",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Lock mode hides navigation tabs, disables Back gestures, and keeps the screen awake to prevent accidental touches.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "Physical Key to Exit Lock",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FocusUnlockKey.entries.forEach { keyOption ->
+                        FilterChip(
+                            selected = focusUnlockKey == keyOption,
+                            onClick = { onSelectFocusUnlockKey(keyOption) },
+                            label = { Text(keyOption.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = focusUnlockKey.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // ── Controller Layout Settings ──
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Controller Layout",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Choose button labels on the Gamepad tab. Run PocketPadXboxBridge.exe on Windows for Xbox 360 (XInput) support.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (controllerStyle == ControllerStyle.XBOX) {
+                        Button(
+                            onClick = { onSelectControllerStyle(ControllerStyle.XBOX) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Xbox (A B X Y)")
+                        }
+                        OutlinedButton(
+                            onClick = { onSelectControllerStyle(ControllerStyle.PS5) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("PS5 (✕ ○ □ △)")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onSelectControllerStyle(ControllerStyle.XBOX) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Xbox (A B X Y)")
+                        }
+                        Button(
+                            onClick = { onSelectControllerStyle(ControllerStyle.PS5) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("PS5 (✕ ○ □ △)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val laneToEdit = editingLaneIndex
+    if (laneToEdit != null) {
+        val currentBinding = fourKeyBindings.getOrNull(laneToEdit)
+        AlertDialog(
+            onDismissRequest = { editingLaneIndex = null },
+            title = { Text("Assign Key for Lane ${laneToEdit + 1}") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FourKeyCatalog.ALL_KEYS.forEach { option ->
+                            FilterChip(
+                                selected = currentBinding?.id == option.id,
+                                onClick = {
+                                    onSetFourKeyBinding(laneToEdit, option)
+                                    editingLaneIndex = null
+                                },
+                                label = { Text(option.label) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { editingLaneIndex = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}

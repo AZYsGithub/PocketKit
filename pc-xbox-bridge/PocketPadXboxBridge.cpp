@@ -78,6 +78,7 @@ static constexpr BYTE V2_TYPE_MOUSE = 0x02;
 static constexpr BYTE V2_TYPE_KEYBOARD = 0x03;
 static constexpr BYTE V2_TYPE_PING = 0x04;
 static constexpr BYTE V2_TYPE_PONG = 0x05;
+static constexpr BYTE V2_TYPE_TABLET = 0x06;
 static constexpr BYTE V2_PING_FRAME[5] = { V2_HEADER_0, V2_HEADER_1, V2_TYPE_PING, 0x00, V2_TYPE_PING };
 static constexpr BYTE V2_PONG_FRAME[5] = { V2_HEADER_0, V2_HEADER_1, V2_TYPE_PONG, 0x00, V2_TYPE_PONG };
 
@@ -562,6 +563,54 @@ public:
         }
     }
 
+    void applyTabletReport(const BYTE payload[5]) {
+        const BYTE buttons = payload[0];
+        const uint16_t rawX = static_cast<uint16_t>(payload[1]) |
+                              (static_cast<uint16_t>(payload[2]) << 8);
+        const uint16_t rawY = static_cast<uint16_t>(payload[3]) |
+                              (static_cast<uint16_t>(payload[4]) << 8);
+        const LONG absX = static_cast<LONG>(
+            (static_cast<uint32_t>(std::min<uint16_t>(rawX, 32767)) * 65535U) / 32767U
+        );
+        const LONG absY = static_cast<LONG>(
+            (static_cast<uint32_t>(std::min<uint16_t>(rawY, 32767)) * 65535U) / 32767U
+        );
+
+        std::vector<INPUT> inputs;
+        inputs.reserve(4);
+
+        // Move cursor to absolute position before applying button transitions.
+        {
+            INPUT in{};
+            in.type = INPUT_MOUSE;
+            in.mi.dx = absX;
+            in.mi.dy = absY;
+            in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+            inputs.push_back(in);
+        }
+
+        const BYTE prev = prevMouseButtons_;
+        auto pushBtn = [&](BYTE mask, DWORD downFlag, DWORD upFlag) {
+            bool wasDown = (prev & mask) != 0;
+            bool isDown = (buttons & mask) != 0;
+            if (wasDown != isDown) {
+                INPUT in{};
+                in.type = INPUT_MOUSE;
+                in.mi.dwFlags = isDown ? downFlag : upFlag;
+                inputs.push_back(in);
+            }
+        };
+
+        pushBtn(0x01, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+        pushBtn(0x02, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+        pushBtn(0x04, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
+
+        prevMouseButtons_ = buttons;
+        if (!inputs.empty()) {
+            SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+        }
+    }
+
     void applyKeyboardReport(const BYTE payload[8]) {
         const BYTE newMods = payload[0];
         std::array<BYTE, 6> newKeys{};
@@ -1015,6 +1064,12 @@ static void dispatchV2Payload(
         case V2_TYPE_KEYBOARD:
             if (len >= 8) {
                 injector.applyKeyboardReport(payload);
+            }
+            break;
+
+        case V2_TYPE_TABLET:
+            if (len >= 5) {
+                injector.applyTabletReport(payload);
             }
             break;
 
@@ -2127,7 +2182,27 @@ static int runSelfTest() {
         std::fprintf(stderr, "[ERROR] HID keymap self-test failed.\n");
         return 1;
     }
-    std::printf("[OK] PocketBridge v2 frame, gamepad parser & HID keymap verified.\n");
+
+    // Validate v2 Tablet frame checksum
+    BYTE tabFrame[10]{};
+    tabFrame[0] = V2_HEADER_0;
+    tabFrame[1] = V2_HEADER_1;
+    tabFrame[2] = V2_TYPE_TABLET;
+    tabFrame[3] = 5;
+    tabFrame[4] = 0x01; // Tip / Left button down
+    tabFrame[5] = 0xFF;
+    tabFrame[6] = 0x3F; // 16383
+    tabFrame[7] = 0xFF;
+    tabFrame[8] = 0x7F; // 32767
+    BYTE tabXor = tabFrame[2] ^ tabFrame[3];
+    for (size_t i = 0; i < 5; ++i) tabXor ^= tabFrame[4 + i];
+    tabFrame[9] = tabXor;
+    size_t tabParsedSize = 0;
+    if (!validateV2Frame(tabFrame, sizeof(tabFrame), tabParsedSize) || tabParsedSize != 10) {
+        std::fprintf(stderr, "[ERROR] v2 tablet frame validation self-test failed.\n");
+        return 1;
+    }
+    std::printf("[OK] PocketBridge v2 frame, tablet, gamepad parser & HID keymap verified.\n");
 
     // 2. Test ViGEmBus driver plug/submit/unplug
     std::printf("[PocketPadXboxBridge] Testing ViGEmBus connection...\n");

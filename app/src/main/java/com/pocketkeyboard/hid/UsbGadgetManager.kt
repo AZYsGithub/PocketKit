@@ -15,6 +15,7 @@ data class GadgetEnvironment(
     val hidDevicePath: String? = null,
     val mouseDevicePath: String? = null,
     val gamepadDevicePath: String? = null,
+    val tabletDevicePath: String? = null,
     val udcName: String? = null,
     val hasGadgetFs: Boolean = false
 )
@@ -22,7 +23,8 @@ data class GadgetEnvironment(
 data class EnabledHidDevices(
     val keyboardPath: String,
     val mousePath: String?,
-    val gamepadPath: String? = null
+    val gamepadPath: String? = null,
+    val tabletPath: String? = null
 )
 
 /**
@@ -55,6 +57,7 @@ object UsbGadgetManager {
             HIDG0=$(ls /dev/hidg* 2>/dev/null | sed -n '1p')
             HIDG1=$(ls /dev/hidg* 2>/dev/null | sed -n '2p')
             HIDG2=$(ls /dev/hidg* 2>/dev/null | sed -n '3p')
+            HIDG3=$(ls /dev/hidg* 2>/dev/null | sed -n '4p')
             UDC=$(ls /sys/class/udc 2>/dev/null | head -1)
             AUSB="no"
             [ -d /sys/class/android_usb/android0 ] && AUSB="yes"
@@ -66,6 +69,7 @@ object UsbGadgetManager {
             echo "HIDG0=${'$'}HIDG0"
             echo "HIDG1=${'$'}HIDG1"
             echo "HIDG2=${'$'}HIDG2"
+            echo "HIDG3=${'$'}HIDG3"
             echo "UDC=${'$'}UDC"
             echo "AUSB=${'$'}AUSB"
             echo "GFS=${'$'}GFS"
@@ -87,6 +91,7 @@ object UsbGadgetManager {
         val hidg0 = map["HIDG0"]?.takeIf { it.isNotBlank() }
         val hidg1 = map["HIDG1"]?.takeIf { it.isNotBlank() }
         val hidg2 = map["HIDG2"]?.takeIf { it.isNotBlank() }
+        val hidg3 = map["HIDG3"]?.takeIf { it.isNotBlank() }
         val udc = map["UDC"]?.takeIf { it.isNotBlank() }
         val ausb = map["AUSB"] == "yes"
         val gfs = map["GFS"] == "yes"
@@ -104,6 +109,7 @@ object UsbGadgetManager {
             hidDevicePath = hidg0,
             mouseDevicePath = hidg1,
             gamepadDevicePath = hidg2,
+            tabletDevicePath = hidg3,
             udcName = udc,
             hasGadgetFs = gfs
         )
@@ -130,10 +136,12 @@ object UsbGadgetManager {
                 val kbd = env.hidDevicePath!!
                 val mouse = env.mouseDevicePath
                 val gamepad = env.gamepadDevicePath
+                val tablet = env.tabletDevicePath
                 RootShell.execute("chmod 666 \"$kbd\" 2>/dev/null || true")
                 if (mouse != null) RootShell.execute("chmod 666 \"$mouse\" 2>/dev/null || true")
                 if (gamepad != null) RootShell.execute("chmod 666 \"$gamepad\" 2>/dev/null || true")
-                Result.success(EnabledHidDevices(kbd, mouse, gamepad))
+                if (tablet != null) RootShell.execute("chmod 666 \"$tablet\" 2>/dev/null || true")
+                Result.success(EnabledHidDevices(kbd, mouse, gamepad, tablet))
             }
             GadgetBackend.NONE -> Result.failure(Exception("Unsupported USB gadget backend"))
         }
@@ -168,6 +176,7 @@ object UsbGadgetManager {
         val kbdHex = HidDescriptors.USB_KEYBOARD_REPORT_DESCRIPTOR.joinToString("") { "\\x%02x".format(it) }
         val mouseHex = HidDescriptors.USB_MOUSE_REPORT_DESCRIPTOR.joinToString("") { "\\x%02x".format(it) }
         val gamepadHex = HidDescriptors.USB_GAMEPAD_REPORT_DESCRIPTOR.joinToString("") { "\\x%02x".format(it) }
+        val tabletHex = HidDescriptors.USB_TABLET_REPORT_DESCRIPTOR.joinToString("") { "\\x%02x".format(it) }
 
         val configSubDir = if (isExistingG1) {
             val detected = RootShell.execute(
@@ -205,7 +214,8 @@ object UsbGadgetManager {
             commands.add(
                 "rm -f $gadgetDir/configs/$configSubDir/hid.usb0 " +
                     "$gadgetDir/configs/$configSubDir/hid.usb1 " +
-                    "$gadgetDir/configs/$configSubDir/hid.usb2 2>/dev/null || true"
+                    "$gadgetDir/configs/$configSubDir/hid.usb2 " +
+                    "$gadgetDir/configs/$configSubDir/hid.usb3 2>/dev/null || true"
             )
         }
 
@@ -244,22 +254,39 @@ object UsbGadgetManager {
                     "ln -s $gadgetDir/functions/hid.usb2 $gadgetDir/configs/$configSubDir/hid.usb2 2>/dev/null || true; " +
                 "fi",
 
-                // Bind to UDC
+                // 4. Graphics Tablet / Absolute Pointer HID function (hid.usb3) - best effort
+                "if mkdir -p $gadgetDir/functions/hid.usb3 2>/dev/null; then " +
+                    "echo 0 > $gadgetDir/functions/hid.usb3/protocol; " +
+                    "echo 0 > $gadgetDir/functions/hid.usb3/subclass; " +
+                    "echo 5 > $gadgetDir/functions/hid.usb3/report_length; " +
+                    "printf '${tabletHex}' > $gadgetDir/functions/hid.usb3/report_desc; " +
+                    "ln -s $gadgetDir/functions/hid.usb3 $gadgetDir/configs/$configSubDir/hid.usb3 2>/dev/null || true; " +
+                "fi",
+
+                // Bind to UDC (if 4 HID functions exceed UDC endpoints, drop hid.usb3 and retry)
                 "UDC=\$(ls /sys/class/udc 2>/dev/null | head -1)",
-                "if [ -n \"\$UDC\" ]; then echo \"\$UDC\" > $gadgetDir/UDC; else echo 'NO_UDC' >&2; exit 1; fi",
+                "if [ -n \"\$UDC\" ]; then " +
+                    "if ! echo \"\$UDC\" > $gadgetDir/UDC 2>/dev/null; then " +
+                        "rm -f $gadgetDir/configs/$configSubDir/hid.usb3 2>/dev/null || true; " +
+                        "echo \"\$UDC\" > $gadgetDir/UDC; " +
+                    "fi; " +
+                "else echo 'NO_UDC' >&2; exit 1; fi",
 
                 // Wait for /dev/hidg* nodes and open permissions
                 "sleep 0.4",
                 "HIDG0=\$(ls /dev/hidg* 2>/dev/null | sed -n '1p')",
                 "HIDG1=\$(ls /dev/hidg* 2>/dev/null | sed -n '2p')",
                 "HIDG2=\$(ls /dev/hidg* 2>/dev/null | sed -n '3p')",
+                "HIDG3=\$(ls /dev/hidg* 2>/dev/null | sed -n '4p')",
                 "if [ -z \"\$HIDG0\" ]; then echo 'NO_HIDG_NODE' >&2; exit 1; fi",
                 "chmod 666 \"\$HIDG0\" 2>/dev/null || true",
                 "[ -n \"\$HIDG1\" ] && chmod 666 \"\$HIDG1\" 2>/dev/null || true",
                 "[ -n \"\$HIDG2\" ] && chmod 666 \"\$HIDG2\" 2>/dev/null || true",
+                "[ -n \"\$HIDG3\" ] && chmod 666 \"\$HIDG3\" 2>/dev/null || true",
                 "echo \"KBD=\$HIDG0\"",
                 "echo \"MOUSE=\$HIDG1\"",
-                "echo \"GAMEPAD=\$HIDG2\""
+                "echo \"GAMEPAD=\$HIDG2\"",
+                "echo \"TABLET=\$HIDG3\""
             )
         )
 
@@ -272,10 +299,12 @@ object UsbGadgetManager {
                 ?.substringAfter("MOUSE=")?.trim()?.takeIf { it.isNotBlank() }
             val gamepad = output.lines().firstOrNull { it.startsWith("GAMEPAD=") }
                 ?.substringAfter("GAMEPAD=")?.trim()?.takeIf { it.isNotBlank() }
+            val tablet = output.lines().firstOrNull { it.startsWith("TABLET=") }
+                ?.substringAfter("TABLET=")?.trim()?.takeIf { it.isNotBlank() }
             activeConfigFsPath = configFsBase
             activeGadgetName = gadgetName
             activeConfigDirName = configSubDir
-            EnabledHidDevices(keyboardPath = kbd, mousePath = mouse, gamepadPath = gamepad)
+            EnabledHidDevices(keyboardPath = kbd, mousePath = mouse, gamepadPath = gamepad, tabletPath = tablet)
         }
     }
 
@@ -323,7 +352,8 @@ object UsbGadgetManager {
             commands.add(
                 "rm -f $gadgetDir/configs/$cfgName/hid.usb0 " +
                     "$gadgetDir/configs/$cfgName/hid.usb1 " +
-                    "$gadgetDir/configs/$cfgName/hid.usb2 2>/dev/null || true"
+                    "$gadgetDir/configs/$cfgName/hid.usb2 " +
+                    "$gadgetDir/configs/$cfgName/hid.usb3 2>/dev/null || true"
             )
             if (name != "g1") {
                 commands.addAll(
@@ -333,6 +363,7 @@ object UsbGadgetManager {
                         "rmdir $gadgetDir/functions/hid.usb0 2>/dev/null || true",
                         "rmdir $gadgetDir/functions/hid.usb1 2>/dev/null || true",
                         "rmdir $gadgetDir/functions/hid.usb2 2>/dev/null || true",
+                        "rmdir $gadgetDir/functions/hid.usb3 2>/dev/null || true",
                         "rmdir $gadgetDir/strings/0x409 2>/dev/null || true",
                         "rmdir $gadgetDir 2>/dev/null || true"
                     )
@@ -341,6 +372,7 @@ object UsbGadgetManager {
                 commands.add("rmdir $gadgetDir/functions/hid.usb0 2>/dev/null || true")
                 commands.add("rmdir $gadgetDir/functions/hid.usb1 2>/dev/null || true")
                 commands.add("rmdir $gadgetDir/functions/hid.usb2 2>/dev/null || true")
+                commands.add("rmdir $gadgetDir/functions/hid.usb3 2>/dev/null || true")
             }
         }
 
@@ -359,12 +391,13 @@ object UsbGadgetManager {
     private suspend fun disableQuiet(gadgetDir: String, cfgName: String) {
         val commands = listOf(
             "echo '' > $gadgetDir/UDC 2>/dev/null || true",
-            "rm -f $gadgetDir/configs/$cfgName/hid.usb0 $gadgetDir/configs/$cfgName/hid.usb1 $gadgetDir/configs/$cfgName/hid.usb2 2>/dev/null || true",
+            "rm -f $gadgetDir/configs/$cfgName/hid.usb0 $gadgetDir/configs/$cfgName/hid.usb1 $gadgetDir/configs/$cfgName/hid.usb2 $gadgetDir/configs/$cfgName/hid.usb3 2>/dev/null || true",
             "rmdir $gadgetDir/configs/$cfgName/strings/0x409 2>/dev/null || true",
             "rmdir $gadgetDir/configs/$cfgName 2>/dev/null || true",
             "rmdir $gadgetDir/functions/hid.usb0 2>/dev/null || true",
             "rmdir $gadgetDir/functions/hid.usb1 2>/dev/null || true",
             "rmdir $gadgetDir/functions/hid.usb2 2>/dev/null || true",
+            "rmdir $gadgetDir/functions/hid.usb3 2>/dev/null || true",
             "rmdir $gadgetDir/strings/0x409 2>/dev/null || true",
             "rmdir $gadgetDir 2>/dev/null || true"
         )

@@ -1,6 +1,7 @@
 package com.pocketkeyboard.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,7 @@ import com.pocketkeyboard.hid.BluetoothHidSnapshot
 import com.pocketkeyboard.hid.BluetoothHidState
 import com.pocketkeyboard.hid.GadgetEnvironment
 import com.pocketkeyboard.hid.HidCharMapper
+import com.pocketkeyboard.hid.HidDescriptors
 import com.pocketkeyboard.hid.HidGamepadMap
 import com.pocketkeyboard.hid.HidKeyMap
 import com.pocketkeyboard.hid.HidReportSender
@@ -41,6 +43,91 @@ enum class TransportMode {
 enum class ControllerStyle {
     XBOX,
     PS5
+}
+
+enum class TabletInputMode(val label: String, val description: String) {
+    DRAW("Draw", "Touch & drag holds Left Click (like pen on paper)"),
+    HOVER("Hover (osu!)", "Touch moves cursor without clicking — use keyboard/buttons to click"),
+    TAP_CLICK("Tap-Click", "Drag moves cursor; quick tap sends a Left Click")
+}
+
+enum class TabletAspectMode(val label: String, val ratio: Float?) {
+    FULL("Full Pad", null),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_16_10("16:10", 16f / 10f),
+    RATIO_4_3("4:3", 4f / 3f)
+}
+
+enum class FocusUnlockKey(val label: String, val shortHint: String, val description: String) {
+    ANY_VOLUME("Volume Up or Down", "Vol+ / Vol-", "Press either Volume key once (or Power off) to exit Lock mode"),
+    VOLUME_UP("Volume Up", "Vol+", "Press Volume Up once (or Power off) to exit Lock mode"),
+    VOLUME_DOWN("Volume Down", "Vol-", "Press Volume Down once (or Power off) to exit Lock mode"),
+    DOUBLE_VOLUME("Double-Press Volume", "2× Vol", "Double-press any Volume key (or Power off) to exit Lock mode")
+}
+
+data class FourKeyBinding(
+    val id: String,
+    val label: String,
+    val hidKeyCode: Int = HidKeyMap.KEY_NONE,
+    val modifier: Int = HidKeyMap.MOD_NONE
+)
+
+object FourKeyCatalog {
+    val ALL_KEYS: List<FourKeyBinding> = buildList {
+        for (c in 'A'..'Z') {
+            val code = HidKeyMap.KEY_A + (c - 'A')
+            add(FourKeyBinding(id = "KEY_$c", label = c.toString(), hidKeyCode = code))
+        }
+        for (c in '1'..'9') {
+            val code = HidKeyMap.KEY_1 + (c - '1')
+            add(FourKeyBinding(id = "KEY_$c", label = c.toString(), hidKeyCode = code))
+        }
+        add(FourKeyBinding("KEY_0", "0", HidKeyMap.KEY_0))
+        add(FourKeyBinding("KEY_SPACE", "Space", HidKeyMap.KEY_SPACE))
+        add(FourKeyBinding("KEY_ENTER", "Enter", HidKeyMap.KEY_ENTER))
+        add(FourKeyBinding("KEY_TAB", "Tab", HidKeyMap.KEY_TAB))
+        add(FourKeyBinding("KEY_ESC", "Esc", HidKeyMap.KEY_ESC))
+        add(FourKeyBinding("KEY_BACKSPACE", "Bksp", HidKeyMap.KEY_BACKSPACE))
+        add(FourKeyBinding("KEY_LEFT", "←", HidKeyMap.KEY_LEFT))
+        add(FourKeyBinding("KEY_DOWN", "↓", HidKeyMap.KEY_DOWN))
+        add(FourKeyBinding("KEY_UP", "↑", HidKeyMap.KEY_UP))
+        add(FourKeyBinding("KEY_RIGHT", "→", HidKeyMap.KEY_RIGHT))
+        add(FourKeyBinding("KEY_SEMICOLON", ";", HidKeyMap.KEY_SEMICOLON))
+        add(FourKeyBinding("KEY_APOSTROPHE", "'", HidKeyMap.KEY_APOSTROPHE))
+        add(FourKeyBinding("KEY_COMMA", ",", HidKeyMap.KEY_COMMA))
+        add(FourKeyBinding("KEY_DOT", ".", HidKeyMap.KEY_DOT))
+        add(FourKeyBinding("KEY_SLASH", "/", HidKeyMap.KEY_SLASH))
+        add(FourKeyBinding("KEY_LEFTBRACE", "[", HidKeyMap.KEY_LEFTBRACE))
+        add(FourKeyBinding("KEY_RIGHTBRACE", "]", HidKeyMap.KEY_RIGHTBRACE))
+        add(FourKeyBinding("KEY_MINUS", "-", HidKeyMap.KEY_MINUS))
+        add(FourKeyBinding("KEY_EQUAL", "=", HidKeyMap.KEY_EQUAL))
+        add(FourKeyBinding("KEY_GRAVE", "`", HidKeyMap.KEY_GRAVE))
+        add(FourKeyBinding("KEY_BACKSLASH", "\\", HidKeyMap.KEY_BACKSLASH))
+        add(FourKeyBinding("MOD_LSHIFT", "LShift", modifier = HidKeyMap.MOD_LSHIFT))
+        add(FourKeyBinding("MOD_RSHIFT", "RShift", modifier = HidKeyMap.MOD_RSHIFT))
+        add(FourKeyBinding("MOD_LCTRL", "LCtrl", modifier = HidKeyMap.MOD_LCTRL))
+        add(FourKeyBinding("MOD_RCTRL", "RCtrl", modifier = HidKeyMap.MOD_RCTRL))
+        add(FourKeyBinding("MOD_LALT", "LAlt", modifier = HidKeyMap.MOD_LALT))
+        add(FourKeyBinding("MOD_RALT", "RAlt", modifier = HidKeyMap.MOD_RALT))
+    }
+
+    private val BY_ID: Map<String, FourKeyBinding> = ALL_KEYS.associateBy { it.id }
+
+    fun findById(id: String?): FourKeyBinding? = id?.let { BY_ID[it] }
+
+    val DEFAULT_BINDINGS: List<FourKeyBinding> = listOf(
+        findById("KEY_D")!!,
+        findById("KEY_F")!!,
+        findById("KEY_J")!!,
+        findById("KEY_K")!!
+    )
+
+    val PRESETS: List<Pair<String, List<FourKeyBinding>>> = listOf(
+        "D F J K" to DEFAULT_BINDINGS,
+        "A S K L" to listOf(findById("KEY_A")!!, findById("KEY_S")!!, findById("KEY_K")!!, findById("KEY_L")!!),
+        "Z X . /" to listOf(findById("KEY_Z")!!, findById("KEY_X")!!, findById("KEY_DOT")!!, findById("KEY_SLASH")!!),
+        "← ↓ ↑ →" to listOf(findById("KEY_LEFT")!!, findById("KEY_DOWN")!!, findById("KEY_UP")!!, findById("KEY_RIGHT")!!)
+    )
 }
 
 class KeyboardViewModel(application: Application) : AndroidViewModel(application) {
@@ -82,6 +169,8 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
 
     // ── Shared active HID & UI state flows ──
 
+    private val prefs = application.getSharedPreferences("pocket_keyboard_prefs", Context.MODE_PRIVATE)
+
     private val _hidArmed = MutableStateFlow(false)
     val hidArmed: StateFlow<Boolean> = _hidArmed.asStateFlow()
 
@@ -90,6 +179,9 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
 
     private val _gamepadAvailable = MutableStateFlow(false)
     val gamepadAvailable: StateFlow<Boolean> = _gamepadAvailable.asStateFlow()
+
+    private val _tabletAvailable = MutableStateFlow(false)
+    val tabletAvailable: StateFlow<Boolean> = _tabletAvailable.asStateFlow()
 
     private val _bluetoothBridgeHost = MutableStateFlow<String?>(null)
     val bluetoothBridgeHost: StateFlow<String?> = _bluetoothBridgeHost.asStateFlow()
@@ -116,28 +208,102 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     val activeModifiers: StateFlow<Set<Int>> = _activeModifiers.asStateFlow()
 
     // false = Toggle (press to lock/unlock), true = Hold (press to hold, release to release)
-    private val _holdModifiersMode = MutableStateFlow(false)
+    private val _holdModifiersMode = MutableStateFlow(
+        prefs.getBoolean("hold_modifiers_mode", false)
+    )
     val holdModifiersMode: StateFlow<Boolean> = _holdModifiersMode.asStateFlow()
 
     // Shows a trackpad below Full Keyboard when in portrait orientation
-    private val _verticalKeyboardTrackpad = MutableStateFlow(true)
+    private val _verticalKeyboardTrackpad = MutableStateFlow(
+        prefs.getBoolean("vertical_keyboard_trackpad", true)
+    )
     val verticalKeyboardTrackpad: StateFlow<Boolean> = _verticalKeyboardTrackpad.asStateFlow()
 
     // Trackpad pointer sensitivity multiplier (0.5x - 2.5x)
-    private val _trackpadSensitivity = MutableStateFlow(1.25f)
+    private val _trackpadSensitivity = MutableStateFlow(
+        prefs.getFloat("trackpad_sensitivity", 1.25f).coerceIn(0.5f, 2.5f)
+    )
     val trackpadSensitivity: StateFlow<Float> = _trackpadSensitivity.asStateFlow()
 
     // Virtual controller visual style (Xbox A/B/X/Y default for PC, or PS5 DualSense)
-    private val _controllerStyle = MutableStateFlow(ControllerStyle.XBOX)
+    private val _controllerStyle = MutableStateFlow(
+        prefs.getString("controller_style", null)?.let { name ->
+            ControllerStyle.entries.firstOrNull { it.name == name }
+        } ?: ControllerStyle.XBOX
+    )
     val controllerStyle: StateFlow<ControllerStyle> = _controllerStyle.asStateFlow()
+
+    // Graphics Tablet settings
+    private val _tabletInputMode = MutableStateFlow(
+        prefs.getString("tablet_input_mode", null)?.let { name ->
+            TabletInputMode.entries.firstOrNull { it.name == name }
+        } ?: TabletInputMode.HOVER
+    )
+    val tabletInputMode: StateFlow<TabletInputMode> = _tabletInputMode.asStateFlow()
+
+    private val _tabletAreaScale = MutableStateFlow(
+        prefs.getFloat("tablet_area_scale", 1.0f).coerceIn(0.35f, 1.0f)
+    )
+    val tabletAreaScale: StateFlow<Float> = _tabletAreaScale.asStateFlow()
+
+    private val _tabletAspectMode = MutableStateFlow(
+        prefs.getString("tablet_aspect_mode", null)?.let { name ->
+            TabletAspectMode.entries.firstOrNull { it.name == name }
+        } ?: TabletAspectMode.FULL
+    )
+    val tabletAspectMode: StateFlow<TabletAspectMode> = _tabletAspectMode.asStateFlow()
+
+    private val _showTabletButtons = MutableStateFlow(
+        prefs.getBoolean("show_tablet_buttons", true)
+    )
+    val showTabletButtons: StateFlow<Boolean> = _showTabletButtons.asStateFlow()
+
+    // 4K Rhythm Mode settings
+    private val _fourKeyBindings = MutableStateFlow(
+        listOf(
+            FourKeyCatalog.findById(prefs.getString("four_key_0", null)) ?: FourKeyCatalog.DEFAULT_BINDINGS[0],
+            FourKeyCatalog.findById(prefs.getString("four_key_1", null)) ?: FourKeyCatalog.DEFAULT_BINDINGS[1],
+            FourKeyCatalog.findById(prefs.getString("four_key_2", null)) ?: FourKeyCatalog.DEFAULT_BINDINGS[2],
+            FourKeyCatalog.findById(prefs.getString("four_key_3", null)) ?: FourKeyCatalog.DEFAULT_BINDINGS[3]
+        )
+    )
+    val fourKeyBindings: StateFlow<List<FourKeyBinding>> = _fourKeyBindings.asStateFlow()
+
+    private val _fourKeyHaptics = MutableStateFlow(
+        prefs.getBoolean("four_key_haptics", false)
+    )
+    val fourKeyHaptics: StateFlow<Boolean> = _fourKeyHaptics.asStateFlow()
+
+    private val _fourKeyShowKeyNames = MutableStateFlow(
+        prefs.getBoolean("four_key_show_names", true)
+    )
+    val fourKeyShowKeyNames: StateFlow<Boolean> = _fourKeyShowKeyNames.asStateFlow()
+
+    // Focus / Lock Mode state
+    private val _isFocusLocked = MutableStateFlow(false)
+    val isFocusLocked: StateFlow<Boolean> = _isFocusLocked.asStateFlow()
+
+    private val _focusUnlockKey = MutableStateFlow(
+        prefs.getString("focus_unlock_key", null)?.let { name ->
+            FocusUnlockKey.entries.firstOrNull { it.name == name }
+        } ?: FocusUnlockKey.ANY_VOLUME
+    )
+    val focusUnlockKey: StateFlow<FocusUnlockKey> = _focusUnlockKey.asStateFlow()
 
     private val _quickTypeText = MutableStateFlow("")
     val quickTypeText: StateFlow<String> = _quickTypeText.asStateFlow()
 
-    // Current modifier bitmask for HID reports
+    // Current modifier bitmask and 6-KRO key state protected by kbdStateLock
+    private val kbdStateLock = Any()
     private var currentModifiers: Int = 0
-    // Current mouse button bitmask (bit0=Left, bit1=Right, bit2=Middle)
+    private val heldNormalKeys = LinkedHashSet<Int>()
+    private val fourKeyHeld = BooleanArray(4)
+
+    // Current mouse & tablet button bitmasks (bit0=Left, bit1=Right, bit2=Middle)
     private var currentMouseButtons: Int = 0
+    private var currentTabletButtons: Int = 0
+    private var lastTabletX: Int = HidDescriptors.TABLET_MAX_COORD / 2
+    private var lastTabletY: Int = HidDescriptors.TABLET_MAX_COORD / 2
 
     // Current gamepad state protected by gamepadLock
     private val gamepadLock = Any()
@@ -275,6 +441,9 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                         sendGamepad = { report ->
                             bluetoothHidManager?.sendGamepadReport(report)
                             bluetoothGamepadBridge?.sendGamepadReport(report)
+                        },
+                        sendTablet = { report ->
+                            bluetoothHidManager?.sendTabletReport(report)
                         }
                     )
                     if (openResult.isSuccess) {
@@ -283,6 +452,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                         _hidArmed.value = false
                         _mouseAvailable.value = false
                         _gamepadAvailable.value = false
+                        _tabletAvailable.value = false
                         _connectionStatus.value = ConnectionStatus.ERROR
                         _errorMessage.value = openResult.exceptionOrNull()?.message
                         return@withLock
@@ -292,6 +462,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                 _hidArmed.value = hidActive
                 _mouseAvailable.value = hidActive
                 _gamepadAvailable.value = true
+                _tabletAvailable.value = hidActive
                 if (hidActive) {
                     _connectionStatus.value = ConnectionStatus.CONNECTED
                     _errorMessage.value = null
@@ -304,6 +475,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                 _hidArmed.value = false
                 _mouseAvailable.value = false
                 _gamepadAvailable.value = false
+                _tabletAvailable.value = false
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
                 resetInputState()
             }
@@ -319,7 +491,8 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                     val openResult = HidReportSender.openUsbBridge(
                         sendKbd = { usbBridgeServer.sendKeyboardReport(it) },
                         sendMouse = { usbBridgeServer.sendMouseReport(it) },
-                        sendGamepad = { usbBridgeServer.sendGamepadReport(it) }
+                        sendGamepad = { usbBridgeServer.sendGamepadReport(it) },
+                        sendTablet = { usbBridgeServer.sendTabletReport(it) }
                     )
                     if (openResult.isSuccess) {
                         usbBridgeSenderOpen = true
@@ -327,6 +500,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                         _hidArmed.value = false
                         _mouseAvailable.value = false
                         _gamepadAvailable.value = false
+                        _tabletAvailable.value = false
                         _connectionStatus.value = ConnectionStatus.ERROR
                         _errorMessage.value = openResult.exceptionOrNull()?.message
                         return@withLock
@@ -335,6 +509,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                 _hidArmed.value = true
                 _mouseAvailable.value = true
                 _gamepadAvailable.value = true
+                _tabletAvailable.value = true
                 _connectionStatus.value = ConnectionStatus.CONNECTED
                 _errorMessage.value = null
             } else {
@@ -345,6 +520,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                 _hidArmed.value = false
                 _mouseAvailable.value = false
                 _gamepadAvailable.value = false
+                _tabletAvailable.value = false
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
                 resetInputState()
             }
@@ -377,6 +553,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                         _hidArmed.value = false
                         _mouseAvailable.value = false
                         _gamepadAvailable.value = false
+                        _tabletAvailable.value = false
                         _connectionStatus.value = ConnectionStatus.DISCONNECTED
                         resetInputState()
                     }
@@ -396,6 +573,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                         _hidArmed.value = false
                         _mouseAvailable.value = false
                         _gamepadAvailable.value = false
+                        _tabletAvailable.value = false
                         _connectionStatus.value = ConnectionStatus.DISCONNECTED
                         resetInputState()
                     }
@@ -446,6 +624,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                     _hidArmed.value = false
                     _mouseAvailable.value = false
                     _gamepadAvailable.value = false
+                    _tabletAvailable.value = false
                     _connectionStatus.value = ConnectionStatus.DISCONNECTED
                     resetInputState()
                 }
@@ -589,7 +768,8 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         val senderResult = HidReportSender.open(
             keyboardPath = devices.keyboardPath,
             mousePath = devices.mousePath,
-            gamepadPath = devices.gamepadPath
+            gamepadPath = devices.gamepadPath,
+            tabletPath = devices.tabletPath
         )
         if (senderResult.isFailure) {
             _errorMessage.value =
@@ -602,6 +782,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         _gadgetEnvironment.value = UsbGadgetManager.detectEnvironment()
         _mouseAvailable.value = devices.mousePath != null
         _gamepadAvailable.value = devices.gamepadPath != null
+        _tabletAvailable.value = devices.tabletPath != null
         _hidArmed.value = true
         _connectionStatus.value = ConnectionStatus.CONNECTED
     }
@@ -613,6 +794,7 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         _hidArmed.value = false
         _mouseAvailable.value = false
         _gamepadAvailable.value = false
+        _tabletAvailable.value = false
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
         _gadgetEnvironment.value = if (_rootAvailable.value) {
             UsbGadgetManager.detectEnvironment()
@@ -622,8 +804,15 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun resetInputState() {
-        currentModifiers = 0
+        synchronized(kbdStateLock) {
+            currentModifiers = 0
+            heldNormalKeys.clear()
+            fourKeyHeld.fill(false)
+        }
         currentMouseButtons = 0
+        currentTabletButtons = 0
+        lastTabletX = HidDescriptors.TABLET_MAX_COORD / 2
+        lastTabletY = HidDescriptors.TABLET_MAX_COORD / 2
         _shiftActive.value = false
         _capsLockActive.value = false
         _activeModifiers.value = emptySet()
@@ -639,54 +828,140 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // ── Full Keyboard key handling ──
+    // ── Settings setters (persisted) ──
 
     fun setVerticalKeyboardTrackpad(enabled: Boolean) {
         _verticalKeyboardTrackpad.value = enabled
+        prefs.edit().putBoolean("vertical_keyboard_trackpad", enabled).apply()
     }
 
     fun setTrackpadSensitivity(value: Float) {
-        _trackpadSensitivity.value = value.coerceIn(0.5f, 2.5f)
+        val clamped = value.coerceIn(0.5f, 2.5f)
+        _trackpadSensitivity.value = clamped
+        prefs.edit().putFloat("trackpad_sensitivity", clamped).apply()
     }
 
     fun setControllerStyle(style: ControllerStyle) {
         _controllerStyle.value = style
+        prefs.edit().putString("controller_style", style.name).apply()
+    }
+
+    fun setTabletInputMode(mode: TabletInputMode) {
+        _tabletInputMode.value = mode
+        prefs.edit().putString("tablet_input_mode", mode.name).apply()
+    }
+
+    fun setTabletAreaScale(scale: Float) {
+        val clamped = scale.coerceIn(0.35f, 1.0f)
+        _tabletAreaScale.value = clamped
+        prefs.edit().putFloat("tablet_area_scale", clamped).apply()
+    }
+
+    fun setTabletAspectMode(mode: TabletAspectMode) {
+        _tabletAspectMode.value = mode
+        prefs.edit().putString("tablet_aspect_mode", mode.name).apply()
+    }
+
+    fun setShowTabletButtons(show: Boolean) {
+        _showTabletButtons.value = show
+        prefs.edit().putBoolean("show_tablet_buttons", show).apply()
+    }
+
+    fun setFourKeyBinding(laneIndex: Int, binding: FourKeyBinding) {
+        if (laneIndex !in 0..3) return
+        val updated = _fourKeyBindings.value.toMutableList()
+        updated[laneIndex] = binding
+        _fourKeyBindings.value = updated
+        prefs.edit().putString("four_key_$laneIndex", binding.id).apply()
+    }
+
+    fun applyFourKeyPreset(bindings: List<FourKeyBinding>) {
+        if (bindings.size != 4) return
+        _fourKeyBindings.value = bindings
+        val editor = prefs.edit()
+        for (i in 0..3) {
+            editor.putString("four_key_$i", bindings[i].id)
+        }
+        editor.apply()
+    }
+
+    fun setFourKeyHaptics(enabled: Boolean) {
+        _fourKeyHaptics.value = enabled
+        prefs.edit().putBoolean("four_key_haptics", enabled).apply()
+    }
+
+    fun setFourKeyShowKeyNames(enabled: Boolean) {
+        _fourKeyShowKeyNames.value = enabled
+        prefs.edit().putBoolean("four_key_show_names", enabled).apply()
+    }
+
+    fun setFocusLocked(locked: Boolean) {
+        _isFocusLocked.value = locked
+    }
+
+    fun setFocusUnlockKey(key: FocusUnlockKey) {
+        _focusUnlockKey.value = key
+        prefs.edit().putString("focus_unlock_key", key.name).apply()
     }
 
     fun setHoldModifiersMode(hold: Boolean) {
         _holdModifiersMode.value = hold
-        if (currentModifiers != 0) {
-            currentModifiers = 0
-            _shiftActive.value = false
-            _activeModifiers.value = emptySet()
-            if (_hidArmed.value) {
-                viewModelScope.launch {
-                    HidReportSender.sendModifierOnly(0)
+        prefs.edit().putBoolean("hold_modifiers_mode", hold).apply()
+        synchronized(kbdStateLock) {
+            if (currentModifiers != 0) {
+                currentModifiers = 0
+                _shiftActive.value = false
+                _activeModifiers.value = emptySet()
+                if (_hidArmed.value) {
+                    dispatchKeyboardStateLocked()
                 }
             }
         }
     }
 
+    private fun dispatchKeyboardStateLocked() {
+        val bindings = _fourKeyBindings.value
+        var mods = currentModifiers
+        val keys = ArrayList<Int>(6)
+        for (code in heldNormalKeys) {
+            if (code != HidKeyMap.KEY_NONE && keys.size < 6) {
+                keys.add(code)
+            }
+        }
+        for (i in 0..3) {
+            if (fourKeyHeld[i]) {
+                val b = bindings[i]
+                mods = mods or b.modifier
+                if (b.hidKeyCode != HidKeyMap.KEY_NONE &&
+                    !keys.contains(b.hidKeyCode) &&
+                    keys.size < 6
+                ) {
+                    keys.add(b.hidKeyCode)
+                }
+            }
+        }
+        HidReportSender.sendKeyboardStateAsync(mods, keys.toIntArray())
+    }
+
     fun onKeyDown(key: KeyDef) {
         if (!_hidArmed.value) return
 
-        viewModelScope.launch {
+        synchronized(kbdStateLock) {
             when {
                 key.isToggle -> {
                     if (key.hidKeyCode == HidKeyMap.KEY_CAPSLOCK) {
                         _capsLockActive.value = !_capsLockActive.value
-                        HidReportSender.sendKeyDown(currentModifiers, HidKeyMap.KEY_CAPSLOCK)
+                        heldNormalKeys.add(HidKeyMap.KEY_CAPSLOCK)
+                        dispatchKeyboardStateLocked()
                     }
                 }
 
                 key.isModifier -> {
                     val mods = _activeModifiers.value.toMutableSet()
                     if (_holdModifiersMode.value) {
-                        // Hold mode: press activates the modifier
                         mods.add(key.modifier)
                         currentModifiers = currentModifiers or key.modifier
                     } else {
-                        // Toggle mode: press flips the modifier state
                         if (key.modifier in mods) {
                             mods.remove(key.modifier)
                             currentModifiers = currentModifiers and key.modifier.inv()
@@ -698,11 +973,14 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                     _activeModifiers.value = mods
                     _shiftActive.value = (currentModifiers and
                         (HidKeyMap.MOD_LSHIFT or HidKeyMap.MOD_RSHIFT)) != 0
-                    HidReportSender.sendModifierOnly(currentModifiers)
+                    dispatchKeyboardStateLocked()
                 }
 
                 else -> {
-                    HidReportSender.sendKeyDown(currentModifiers, key.hidKeyCode)
+                    if (key.hidKeyCode != HidKeyMap.KEY_NONE) {
+                        heldNormalKeys.add(key.hidKeyCode)
+                        dispatchKeyboardStateLocked()
+                    }
                 }
             }
         }
@@ -711,22 +989,53 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun onKeyUp(key: KeyDef) {
         if (!_hidArmed.value) return
 
-        viewModelScope.launch {
+        synchronized(kbdStateLock) {
             when {
-                key.isToggle -> HidReportSender.sendKeyUp(currentModifiers)
+                key.isToggle -> {
+                    heldNormalKeys.remove(key.hidKeyCode)
+                    dispatchKeyboardStateLocked()
+                }
                 key.isModifier -> {
                     if (_holdModifiersMode.value) {
-                        // Hold mode: release deactivates the modifier
                         val mods = _activeModifiers.value.toMutableSet()
                         mods.remove(key.modifier)
                         currentModifiers = currentModifiers and key.modifier.inv()
                         _activeModifiers.value = mods
                         _shiftActive.value = (currentModifiers and
                             (HidKeyMap.MOD_LSHIFT or HidKeyMap.MOD_RSHIFT)) != 0
-                        HidReportSender.sendModifierOnly(currentModifiers)
+                        dispatchKeyboardLockedOrSync()
                     }
                 }
-                else -> HidReportSender.sendKeyUp(currentModifiers)
+                else -> {
+                    heldNormalKeys.remove(key.hidKeyCode)
+                    dispatchKeyboardStateLocked()
+                }
+            }
+        }
+    }
+
+    private fun dispatchKeyboardLockedOrSync() = dispatchKeyboardStateLocked()
+
+    // ── 4K Rhythm Mode handling (true 4-key simultaneous rollover) ──
+
+    fun setFourKeyLanePressed(laneIndex: Int, pressed: Boolean) {
+        if (laneIndex !in 0..3) return
+        synchronized(kbdStateLock) {
+            if (fourKeyHeld[laneIndex] == pressed) return
+            fourKeyHeld[laneIndex] = pressed
+            if (_hidArmed.value) {
+                dispatchKeyboardStateLocked()
+            }
+        }
+    }
+
+    fun releaseAllFourKeys() {
+        synchronized(kbdStateLock) {
+            val anyHeld = fourKeyHeld.any { it }
+            if (!anyHeld) return
+            fourKeyHeld.fill(false)
+            if (_hidArmed.value) {
+                dispatchKeyboardStateLocked()
             }
         }
     }
@@ -803,6 +1112,48 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun onMouseClick(buttonMask: Int) {
         if (!_hidArmed.value || !_mouseAvailable.value) return
         HidReportSender.sendMouseClickAsync(buttonMask, currentMouseButtons)
+    }
+
+    // ── Graphics Tablet / Absolute Pointer handling ──
+
+    fun onTabletMove(x: Int, y: Int, penTipDown: Boolean = false) {
+        val cx = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+        val cy = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+        lastTabletX = cx
+        lastTabletY = cy
+        if (!_hidArmed.value || !_tabletAvailable.value) return
+        val buttons = if (penTipDown) (currentTabletButtons or HidReportSender.MOUSE_LEFT) else currentTabletButtons
+        HidReportSender.sendTabletReportAsync(buttons, cx, cy)
+    }
+
+    fun onTabletPenUp(x: Int = lastTabletX, y: Int = lastTabletY) {
+        val cx = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+        val cy = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+        lastTabletX = cx
+        lastTabletY = cy
+        if (!_hidArmed.value || !_tabletAvailable.value) return
+        HidReportSender.sendTabletReportAsync(currentTabletButtons, cx, cy)
+    }
+
+    fun onTabletButtonDown(buttonMask: Int) {
+        currentTabletButtons = currentTabletButtons or buttonMask
+        if (!_hidArmed.value || !_tabletAvailable.value) return
+        HidReportSender.sendTabletReportAsync(currentTabletButtons, lastTabletX, lastTabletY)
+    }
+
+    fun onTabletButtonUp(buttonMask: Int) {
+        currentTabletButtons = currentTabletButtons and buttonMask.inv()
+        if (!_hidArmed.value || !_tabletAvailable.value) return
+        HidReportSender.sendTabletReportAsync(currentTabletButtons, lastTabletX, lastTabletY)
+    }
+
+    fun onTabletClick(buttonMask: Int, x: Int = lastTabletX, y: Int = lastTabletY) {
+        val cx = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+        val cy = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+        lastTabletX = cx
+        lastTabletY = cy
+        if (!_hidArmed.value || !_tabletAvailable.value) return
+        HidReportSender.sendTabletClickAsync(buttonMask, cx, cy, currentTabletButtons)
     }
 
     // ── Xbox / PS5 Gamepad handling ──

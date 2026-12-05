@@ -5,16 +5,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.DataOutputStream
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 interface HidOutputBackend {
     val mouseAvailable: Boolean
     val gamepadAvailable: Boolean
+    val tabletAvailable: Boolean
     val mousePollIntervalMs: Long
     val gamepadPollIntervalMs: Long
+        get() = mousePollIntervalMs
+    val tabletPollIntervalMs: Long
         get() = mousePollIntervalMs
     fun sendKeyboardReport(report: ByteArray): Result<Unit>
     fun sendMouseReport(report: ByteArray)
     fun sendGamepadReport(report: ByteArray)
+    fun sendTabletReport(report: ByteArray)
     fun close()
 }
 
@@ -88,11 +93,13 @@ private class UsbHidNodeWriter(private val path: String) {
 private class UsbHidOutputBackend(
     private val kbdDevicePath: String,
     mouseDevicePath: String?,
-    gamepadDevicePath: String?
+    gamepadDevicePath: String?,
+    tabletDevicePath: String?
 ) : HidOutputBackend {
 
     private val kbdSuProcess: Process = Runtime.getRuntime().exec("su")
     private val kbdSuStream: DataOutputStream = DataOutputStream(kbdSuProcess.outputStream)
+    private val kbdWriteLock = Any()
 
     private val mouseWriter: UsbHidNodeWriter? = try {
         mouseDevicePath?.let { UsbHidNodeWriter(it) }
@@ -107,23 +114,37 @@ private class UsbHidOutputBackend(
         null
     }
 
+    private val tabletWriter: UsbHidNodeWriter? = try {
+        tabletDevicePath?.let { UsbHidNodeWriter(it) }
+    } catch (_: Exception) {
+        null
+    }
+
     override val mouseAvailable: Boolean
         get() = mouseWriter != null
 
     override val gamepadAvailable: Boolean
         get() = gamepadWriter != null
 
+    override val tabletAvailable: Boolean
+        get() = tabletWriter != null
+
     override val mousePollIntervalMs: Long
         get() = if (mouseWriter?.isDirect == true) 4L else 14L
 
+    override val tabletPollIntervalMs: Long
+        get() = if (tabletWriter?.isDirect == true) 4L else 14L
+
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> {
-        return try {
-            val hex = report.joinToString("") { "\\x%02x".format(it) }
-            kbdSuStream.writeBytes("printf '${hex}' > $kbdDevicePath\n")
-            kbdSuStream.flush()
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Result.failure(e)
+        return synchronized(kbdWriteLock) {
+            try {
+                val hex = report.joinToString("") { "\\x%02x".format(it) }
+                kbdSuStream.writeBytes("printf '${hex}' > $kbdDevicePath\n")
+                kbdSuStream.flush()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
     }
 
@@ -135,37 +156,49 @@ private class UsbHidOutputBackend(
         gamepadWriter?.write(report)
     }
 
+    override fun sendTabletReport(report: ByteArray) {
+        tabletWriter?.write(report)
+    }
+
     override fun close() {
         try {
-            kbdSuStream.apply {
-                writeBytes("exit\n")
-                flush()
-                close()
+            synchronized(kbdWriteLock) {
+                kbdSuStream.apply {
+                    writeBytes("exit\n")
+                    flush()
+                    close()
+                }
             }
             kbdSuProcess.waitFor()
         } catch (_: Exception) { }
 
         mouseWriter?.close()
         gamepadWriter?.close()
+        tabletWriter?.close()
     }
 }
 
 private class BluetoothHidOutputBackend(
     private val sendKbd: (ByteArray) -> Result<Unit>,
     private val sendMouse: (ByteArray) -> Unit,
-    private val sendGamepad: (ByteArray) -> Unit
+    private val sendGamepad: (ByteArray) -> Unit,
+    private val sendTablet: (ByteArray) -> Unit
 ) : HidOutputBackend {
 
     override val mouseAvailable: Boolean = true
     override val gamepadAvailable: Boolean = true
+    override val tabletAvailable: Boolean = true
     override val mousePollIntervalMs: Long = 11L
     override val gamepadPollIntervalMs: Long = 11L
+    override val tabletPollIntervalMs: Long = 11L
 
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> = sendKbd(report)
 
     override fun sendMouseReport(report: ByteArray) = sendMouse(report)
 
     override fun sendGamepadReport(report: ByteArray) = sendGamepad(report)
+
+    override fun sendTabletReport(report: ByteArray) = sendTablet(report)
 
     override fun close() {
         // Profile lifecycle is managed by BluetoothHidManager.
@@ -175,19 +208,24 @@ private class BluetoothHidOutputBackend(
 private class UsbBridgeOutputBackend(
     private val sendKbd: (ByteArray) -> Result<Unit>,
     private val sendMouse: (ByteArray) -> Unit,
-    private val sendGamepad: (ByteArray) -> Unit
+    private val sendGamepad: (ByteArray) -> Unit,
+    private val sendTablet: (ByteArray) -> Unit
 ) : HidOutputBackend {
 
     override val mouseAvailable: Boolean = true
     override val gamepadAvailable: Boolean = true
+    override val tabletAvailable: Boolean = true
     override val mousePollIntervalMs: Long = 4L
     override val gamepadPollIntervalMs: Long = 4L
+    override val tabletPollIntervalMs: Long = 4L
 
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> = sendKbd(report)
 
     override fun sendMouseReport(report: ByteArray) = sendMouse(report)
 
     override fun sendGamepadReport(report: ByteArray) = sendGamepad(report)
+
+    override fun sendTabletReport(report: ByteArray) = sendTablet(report)
 
     override fun close() {
         // Transport lifecycle is managed by UsbBridgeServer.
@@ -210,6 +248,13 @@ object HidReportSender {
     @Volatile
     private var activeBackend: HidOutputBackend? = null
 
+    private val kbdExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PocketKeyboard-KbdWorker").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+        }
+    }
+
     // Coalescing state for lag-free trackpad updates
     private val mouseLock = Object()
     private var pendingDx = 0
@@ -223,6 +268,19 @@ object HidReportSender {
     @Volatile
     private var mouseWorkerRunning = false
     private var mouseWorkerThread: Thread? = null
+
+    // Coalescing state for lag-free absolute graphics tablet updates
+    private val tabletLock = Object()
+    private var pendingTabletButtons = 0
+    private var pendingTabletX = HidDescriptors.TABLET_MAX_COORD / 2
+    private var pendingTabletY = HidDescriptors.TABLET_MAX_COORD / 2
+    private var lastSentTabletButtons = 0
+    private val pendingTabletClickQueue = ArrayDeque<Triple<Int, Int, Int>>()
+    private var hasPendingTablet = false
+    private var tabletImmediateWake = false
+    @Volatile
+    private var tabletWorkerRunning = false
+    private var tabletWorkerThread: Thread? = null
 
     // Coalescing state for lag-free gamepad updates
     private val gamepadLock = Object()
@@ -245,17 +303,21 @@ object HidReportSender {
     suspend fun open(
         keyboardPath: String = "/dev/hidg0",
         mousePath: String? = null,
-        gamepadPath: String? = null
+        gamepadPath: String? = null,
+        tabletPath: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             close()
-            val backend = UsbHidOutputBackend(keyboardPath, mousePath, gamepadPath)
+            val backend = UsbHidOutputBackend(keyboardPath, mousePath, gamepadPath, tabletPath)
             activeBackend = backend
             if (backend.mouseAvailable) {
                 startMouseWorker()
             }
             if (backend.gamepadAvailable) {
                 startGamepadWorker()
+            }
+            if (backend.tabletAvailable) {
+                startTabletWorker()
             }
             Result.success(Unit)
         } catch (e: Exception) {
@@ -266,14 +328,16 @@ object HidReportSender {
     suspend fun openBluetooth(
         sendKbd: (ByteArray) -> Result<Unit>,
         sendMouse: (ByteArray) -> Unit,
-        sendGamepad: (ByteArray) -> Unit
+        sendGamepad: (ByteArray) -> Unit,
+        sendTablet: (ByteArray) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             close()
-            val backend = BluetoothHidOutputBackend(sendKbd, sendMouse, sendGamepad)
+            val backend = BluetoothHidOutputBackend(sendKbd, sendMouse, sendGamepad, sendTablet)
             activeBackend = backend
             startMouseWorker()
             startGamepadWorker()
+            startTabletWorker()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -283,14 +347,16 @@ object HidReportSender {
     suspend fun openUsbBridge(
         sendKbd: (ByteArray) -> Result<Unit>,
         sendMouse: (ByteArray) -> Unit,
-        sendGamepad: (ByteArray) -> Unit
+        sendGamepad: (ByteArray) -> Unit,
+        sendTablet: (ByteArray) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             close()
-            val backend = UsbBridgeOutputBackend(sendKbd, sendMouse, sendGamepad)
+            val backend = UsbBridgeOutputBackend(sendKbd, sendMouse, sendGamepad, sendTablet)
             activeBackend = backend
             startMouseWorker()
             startGamepadWorker()
+            startTabletWorker()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -300,6 +366,7 @@ object HidReportSender {
     suspend fun close() = withContext(Dispatchers.IO) {
         stopMouseWorker()
         stopGamepadWorker()
+        stopTabletWorker()
         try {
             activeBackend?.close()
         } catch (_: Exception) { }
@@ -545,7 +612,143 @@ object HidReportSender {
         gamepadWorkerThread = null
     }
 
+    private fun startTabletWorker() {
+        tabletWorkerRunning = true
+        synchronized(tabletLock) {
+            pendingTabletButtons = 0
+            pendingTabletX = HidDescriptors.TABLET_MAX_COORD / 2
+            pendingTabletY = HidDescriptors.TABLET_MAX_COORD / 2
+            lastSentTabletButtons = 0
+            pendingTabletClickQueue.clear()
+            hasPendingTablet = false
+            tabletImmediateWake = false
+        }
+
+        val t = Thread({
+            val reportBuf = ByteArray(5)
+            var nextTickNs = 0L
+
+            while (tabletWorkerRunning) {
+                val buttons: Int
+                val x: Int
+                val y: Int
+                val clickItem: Triple<Int, Int, Int>?
+                val urgent: Boolean
+
+                synchronized(tabletLock) {
+                    while (tabletWorkerRunning) {
+                        val hasWork = hasPendingTablet || pendingTabletClickQueue.isNotEmpty()
+                        if (!hasWork) {
+                            nextTickNs = 0L
+                            try {
+                                tabletLock.wait()
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                            continue
+                        }
+
+                        if (tabletImmediateWake || nextTickNs == 0L) {
+                            break
+                        }
+
+                        val remainNs = nextTickNs - System.nanoTime()
+                        if (remainNs <= 0L) {
+                            break
+                        }
+
+                        try {
+                            tabletLock.wait(remainNs / 1_000_000L, (remainNs % 1_000_000L).toInt())
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    if (!tabletWorkerRunning) return@Thread
+
+                    clickItem = if (pendingTabletClickQueue.isNotEmpty()) pendingTabletClickQueue.removeFirst() else null
+                    buttons = pendingTabletButtons
+                    x = pendingTabletX.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+                    y = pendingTabletY.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+                    urgent = tabletImmediateWake
+
+                    lastSentTabletButtons = buttons
+                    tabletImmediateWake = false
+                    hasPendingTablet = false
+                }
+
+                val backend = activeBackend ?: continue
+                if (!backend.tabletAvailable) continue
+
+                if (clickItem != null) {
+                    val (clickMask, clickX, clickY) = clickItem
+                    val cx = clickX.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+                    val cy = clickY.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+                    reportBuf[0] = (buttons or clickMask).toByte()
+                    reportBuf[1] = (cx and 0xFF).toByte()
+                    reportBuf[2] = ((cx ushr 8) and 0xFF).toByte()
+                    reportBuf[3] = (cy and 0xFF).toByte()
+                    reportBuf[4] = ((cy ushr 8) and 0xFF).toByte()
+                    backend.sendTabletReport(reportBuf)
+                    try {
+                        Thread.sleep(20L)
+                    } catch (_: InterruptedException) { }
+                    reportBuf[0] = (buttons and clickMask.inv()).toByte()
+                    backend.sendTabletReport(reportBuf)
+                    nextTickNs = System.nanoTime() + backend.tabletPollIntervalMs * 1_000_000L
+                } else {
+                    reportBuf[0] = buttons.toByte()
+                    reportBuf[1] = (x and 0xFF).toByte()
+                    reportBuf[2] = ((x ushr 8) and 0xFF).toByte()
+                    reportBuf[3] = (y and 0xFF).toByte()
+                    reportBuf[4] = ((y ushr 8) and 0xFF).toByte()
+                    backend.sendTabletReport(reportBuf)
+
+                    val intervalNs = backend.tabletPollIntervalMs * 1_000_000L
+                    val nowNs = System.nanoTime()
+                    nextTickNs = if (urgent || nextTickNs == 0L) {
+                        nowNs + intervalNs
+                    } else {
+                        maxOf(nextTickNs + intervalNs, nowNs)
+                    }
+                }
+            }
+        }, "PocketKeyboard-TabletWorker")
+        t.isDaemon = true
+        t.priority = Thread.MAX_PRIORITY
+        t.start()
+        tabletWorkerThread = t
+    }
+
+    private fun stopTabletWorker() {
+        tabletWorkerRunning = false
+        synchronized(tabletLock) {
+            tabletLock.notifyAll()
+        }
+        try {
+            tabletWorkerThread?.join(300)
+        } catch (_: Exception) { }
+        tabletWorkerThread = null
+    }
+
     // ── Keyboard reports ──
+
+    /**
+     * Dispatches an 8-byte 6-KRO keyboard state strictly in FIFO order on a dedicated worker thread.
+     */
+    fun sendKeyboardStateAsync(modifiers: Int, keyCodes: IntArray) {
+        val backend = activeBackend ?: return
+        val report = ByteArray(8)
+        report[0] = modifiers.toByte()
+        val count = minOf(keyCodes.size, 6)
+        for (i in 0 until count) {
+            report[2 + i] = keyCodes[i].toByte()
+        }
+        kbdExecutor.execute {
+            if (activeBackend === backend) {
+                backend.sendKeyboardReport(report)
+            }
+        }
+    }
 
     suspend fun sendKeyDown(modifiers: Int, keyCode: Int): Result<Unit> {
         val report = ByteArray(8)
@@ -604,6 +807,34 @@ object HidReportSender {
             pendingClickQueue.addLast(buttonMask)
             mouseImmediateWake = true
             mouseLock.notifyAll()
+        }
+    }
+
+    // ── Graphics Tablet / Absolute Pointer reports (coalesced, deadline-paced) ──
+
+    fun sendTabletReportAsync(buttons: Int, x: Int, y: Int) {
+        if (activeBackend?.tabletAvailable != true || !tabletWorkerRunning) return
+        synchronized(tabletLock) {
+            if (buttons != lastSentTabletButtons) {
+                tabletImmediateWake = true
+            }
+            pendingTabletButtons = buttons
+            pendingTabletX = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+            pendingTabletY = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+            hasPendingTablet = true
+            tabletLock.notifyAll()
+        }
+    }
+
+    fun sendTabletClickAsync(buttonMask: Int, x: Int, y: Int, baseButtons: Int = 0) {
+        if (activeBackend?.tabletAvailable != true || !tabletWorkerRunning) return
+        synchronized(tabletLock) {
+            pendingTabletButtons = baseButtons
+            pendingTabletX = x.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+            pendingTabletY = y.coerceIn(0, HidDescriptors.TABLET_MAX_COORD)
+            pendingTabletClickQueue.addLast(Triple(buttonMask, pendingTabletX, pendingTabletY))
+            tabletImmediateWake = true
+            tabletLock.notifyAll()
         }
     }
 

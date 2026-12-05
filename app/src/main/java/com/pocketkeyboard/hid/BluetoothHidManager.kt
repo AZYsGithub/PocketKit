@@ -127,6 +127,9 @@ class BluetoothHidManager(
     private var lastGamepadReport = HidDescriptors.GAMEPAD_NEUTRAL_REPORT.copyOf()
 
     @Volatile
+    private var lastTabletReport = ByteArray(5)
+
+    @Volatile
     private var receiverRegistered = false
 
     private val profileListener = object : BluetoothProfile.ServiceListener {
@@ -258,6 +261,11 @@ class BluetoothHidManager(
                 type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
                     id.toInt() == HidDescriptors.REPORT_ID_GAMEPAD -> {
                     hd.replyReport(device, type, id, lastGamepadReport.copyOf())
+                }
+
+                type == BluetoothHidDevice.REPORT_TYPE_INPUT &&
+                    id.toInt() == HidDescriptors.REPORT_ID_TABLET -> {
+                    hd.replyReport(device, type, id, lastTabletReport.copyOf())
                 }
 
                 else -> {
@@ -659,6 +667,7 @@ class BluetoothHidManager(
         connectedDevice = null
         lastKeyboardReport = ByteArray(8)
         HidDescriptors.GAMEPAD_NEUTRAL_REPORT.copyInto(lastGamepadReport)
+        lastTabletReport = ByteArray(5)
 
         if (hadHost) {
             onHostDisconnected()
@@ -713,6 +722,21 @@ class BluetoothHidManager(
         }
         try {
             hd.sendReport(host, HidDescriptors.REPORT_ID_GAMEPAD, report)
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun sendTabletReport(report: ByteArray) {
+        val hd = hidDevice ?: return
+        val host = connectedDevice ?: return
+        if (!hasPermissionsCached) return
+
+        if (report.size == lastTabletReport.size) {
+            report.copyInto(lastTabletReport)
+        }
+        try {
+            hd.sendReport(host, HidDescriptors.REPORT_ID_TABLET, report)
         } catch (_: Exception) {
         }
     }

@@ -52,6 +52,7 @@ class UsbBridgeServer(
         const val TYPE_KEYBOARD: Byte = 0x03
         const val TYPE_PING: Byte = 0x04
         const val TYPE_PONG: Byte = 0x05
+        const val TYPE_TABLET: Byte = 0x06
 
         private const val UDP_TIMEOUT_MS = 2500L
         private val PONG_FRAME = byteArrayOf(HEADER_0, HEADER_1, TYPE_PONG, 0x00, TYPE_PONG)
@@ -211,6 +212,11 @@ class UsbBridgeServer(
     fun sendGamepadReport(report: ByteArray) {
         if (report.size < 9) return
         sendFrame(TYPE_GAMEPAD, report, 9)
+    }
+
+    fun sendTabletReport(report: ByteArray) {
+        if (report.size < 5) return
+        sendFrame(TYPE_TABLET, report, 5)
     }
 
     private fun sendFrame(type: Byte, payload: ByteArray, length: Int): Boolean {
