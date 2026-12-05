@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import java.io.DataOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 
 interface HidOutputBackend {
@@ -51,6 +52,17 @@ private class UsbHidNodeWriter(private val path: String) {
     private var suStream: DataOutputStream? = null
     private val hexCmdBuilder = StringBuilder(64)
 
+    // Back-pressure for the `su` pipe. The kernel HID gadget only accepts the next report once the
+    // host has polled the previous one (~100-125 Hz in practice). Without feedback, the app keeps
+    // pushing reports into the pipe faster than that, the pipe fills with stale positions and the
+    // cursor lags by seconds. `tee` echoes every byte it consumed back on stdout, so we know how
+    // many reports are still waiting and can hold the worker (which coalesces to the newest
+    // position while it waits) instead of queueing.
+    private val sentBytes = AtomicLong(0L)
+    private val echoedBytes = AtomicLong(0L)
+    @Volatile private var gatingEnabled = true
+    @Volatile private var everAcked = false
+
     init {
         if (directStream == null) {
             startSuPipe()
@@ -60,10 +72,57 @@ private class UsbHidNodeWriter(private val path: String) {
     private fun startSuPipe() {
         val proc = Runtime.getRuntime().exec("su")
         val os = DataOutputStream(proc.outputStream)
-        os.writeBytes("exec 3>\"$path\"\n")
+        os.writeBytes("exec tee \"$path\" 2>/dev/null\n")
         os.flush()
+        sentBytes.set(0L)
+        echoedBytes.set(0L)
+        everAcked = false
+        gatingEnabled = true
         suProcess = proc
         suStream = os
+
+        val stdout = proc.inputStream
+        val reader = Thread({
+            val buf = ByteArray(256)
+            try {
+                while (true) {
+                    val n = stdout.read(buf)
+                    if (n < 0) break
+                    if (n > 0) {
+                        everAcked = true
+                        echoedBytes.addAndGet(n.toLong())
+                    }
+                }
+            } catch (_: Exception) { }
+        }, "PocketKeyboard-HidAck")
+        reader.isDaemon = true
+        reader.start()
+    }
+
+    /** Blocks (briefly) until the previous report has been consumed, so the pipe never builds a backlog. */
+    private fun awaitPipeDrained(reportSize: Int) {
+        if (!gatingEnabled) return
+        val deadline = System.nanoTime() + (if (everAcked) 40_000_000L else 400_000_000L)
+        while (true) {
+            val sent = sentBytes.get()
+            val echoed = echoedBytes.get()
+            if (echoed > sent) {
+                echoedBytes.set(sent)
+                return
+            }
+            if (sent - echoed < reportSize) return
+            if (System.nanoTime() >= deadline) {
+                if (everAcked) {
+                    // Host stalled (or an ack was lost): resynchronise and carry on.
+                    echoedBytes.set(sent)
+                } else {
+                    // This `tee` never echoes anything, so run ungated rather than stalling.
+                    gatingEnabled = false
+                }
+                return
+            }
+            LockSupport.parkNanos(100_000L)
+        }
     }
 
     val isDirect: Boolean
@@ -87,8 +146,10 @@ private class UsbHidNodeWriter(private val path: String) {
 
         val suOs = suStream ?: return
         try {
-            suOs.writeBytes(formatHexPrintfFd3(report, hexCmdBuilder))
+            awaitPipeDrained(report.size)
+            suOs.write(report)
             suOs.flush()
+            sentBytes.addAndGet(report.size.toLong())
         } catch (_: Exception) { }
     }
 
@@ -99,11 +160,7 @@ private class UsbHidNodeWriter(private val path: String) {
         directStream = null
 
         try {
-            suStream?.apply {
-                writeBytes("exec 3>&-\nexit\n")
-                flush()
-                close()
-            }
+            suStream?.close() // EOF makes tee exit and release the node
             suProcess?.waitFor()
         } catch (_: Exception) { }
         suStream = null
@@ -155,13 +212,13 @@ private class UsbHidOutputBackend(
         get() = tabletWriter != null
 
     override val mousePollIntervalMs: Long
-        get() = if (mouseWriter?.isDirect == true) 1L else 2L
+        get() = if (mouseWriter?.isDirect == true) 1L else 4L
 
     override val gamepadPollIntervalMs: Long
         get() = if (gamepadWriter?.isDirect == true) 2L else 4L
 
     override val tabletPollIntervalMs: Long
-        get() = if (tabletWriter?.isDirect == true) 1L else 2L
+        get() = if (tabletWriter?.isDirect == true) 1L else 4L
 
     override fun sendKeyboardReport(report: ByteArray): Result<Unit> {
         return synchronized(kbdWriteLock) {
