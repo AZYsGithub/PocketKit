@@ -84,6 +84,7 @@ static constexpr BYTE V2_TYPE_PONG = 0x05;
 static constexpr BYTE V2_TYPE_TABLET = 0x06;
 // Multi-touch contact: [id 0..9, state (0=up 1=down 2=move 3=cancel), xLo, xHi, yLo, yHi]
 // x/y are normalized 0..32767 over the primary monitor.
+// An optional 7th payload byte is a wrapping sequence number (used to report lost frames).
 static constexpr BYTE V2_TYPE_TOUCH = 0x07;
 static constexpr BYTE V2_PING_FRAME[5] = { V2_HEADER_0, V2_HEADER_1, V2_TYPE_PING, 0x00, V2_TYPE_PING };
 static constexpr BYTE V2_PONG_FRAME[5] = { V2_HEADER_0, V2_HEADER_1, V2_TYPE_PONG, 0x00, V2_TYPE_PONG };
@@ -538,7 +539,8 @@ public:
         applyTabletValues(buttons, rawX, rawY);
     }
 
-    void applyTouchReport(const BYTE payload[6]) {
+    void applyTouchReport(const BYTE* payload, BYTE len) {
+        noteTouchFrame(len >= 7 ? static_cast<int>(payload[6]) : -1);
         const BYTE id = payload[0];
         const BYTE state = payload[1];
         const uint16_t rawX = static_cast<uint16_t>(payload[2]) |
@@ -623,6 +625,40 @@ private:
         LONG x = 0;
         LONG y = 0;
     };
+
+    // Diagnostics: report lost frames (sequence jump) and long silences while a finger is down.
+    void noteTouchFrame(int seq) {
+        LARGE_INTEGER freq{};
+        LARGE_INTEGER now{};
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&now);
+        if (hasLastTouchFrame_) {
+            const double gapMs = static_cast<double>(now.QuadPart - lastTouchFrameQpc_) * 1000.0 /
+                                 static_cast<double>(freq.QuadPart);
+            bool anyActive = false;
+            for (const auto& c : touch_) {
+                anyActive = anyActive || c.active;
+            }
+            if (anyActive && gapMs > 100.0) {
+                std::printf("[TOUCH] %.0f ms without a touch frame while a finger was down\n", gapMs);
+            }
+        }
+        if (seq >= 0 && lastTouchSeq_ >= 0) {
+            const int lost = (seq - lastTouchSeq_ - 1) & 0xFF;
+            if (lost > 0 && lost < 128) {
+                std::printf("[TOUCH] %d touch frame(s) lost (sequence jump)\n", lost);
+            }
+        }
+        if (seq >= 0) {
+            lastTouchSeq_ = seq;
+        }
+        lastTouchFrameQpc_ = now.QuadPart;
+        hasLastTouchFrame_ = true;
+    }
+
+    bool hasLastTouchFrame_ = false;
+    LONGLONG lastTouchFrameQpc_ = 0;
+    int lastTouchSeq_ = -1;
 
     using InitTouchFn = BOOL(WINAPI*)(UINT32, DWORD);
     using InjectTouchFn = BOOL(WINAPI*)(UINT32, const POINTER_TOUCH_INFO*);
@@ -1248,7 +1284,7 @@ static void dispatchV2Payload(
 
         case V2_TYPE_TOUCH:
             if (len >= 6) {
-                injector.applyTouchReport(payload);
+                injector.applyTouchReport(payload, len);
             }
             break;
 
@@ -2482,9 +2518,34 @@ static int listGamepads() {
     return 0;
 }
 
+// Windows 11 may put a background console process into "efficiency mode" (EcoQoS), which delays
+// its threads for hundreds of milliseconds and ignores timeBeginPeriod. Opt out and raise priority
+// so touch/mouse/keyboard injection stays steady while another window has focus.
+static void disableProcessThrottling() {
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+
+    // Declared locally (and resolved at runtime) so older MinGW headers / Windows versions still build and run.
+    struct PowerThrottlingState {
+        ULONG Version;      // 1
+        ULONG ControlMask;  // 0x1 = execution speed, 0x4 = ignore timer resolution
+        ULONG StateMask;    // 0 = never throttle
+    };
+    using SetProcessInformationFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    auto setInfo = kernel32 != nullptr
+        ? reinterpret_cast<SetProcessInformationFn>(GetProcAddress(kernel32, "SetProcessInformation"))
+        : nullptr;
+    if (setInfo != nullptr) {
+        PowerThrottlingState state{ 1, 0x1 | 0x4, 0 };
+        constexpr int kProcessPowerThrottling = 4;
+        setInfo(GetCurrentProcess(), kProcessPowerThrottling, &state, sizeof(state));
+    }
+}
+
 int main(int argc, char** argv) {
     ScopedTimerResolution timerRes(1);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    disableProcessThrottling();
     WSADATA wsaData{};
     bool wsaInitialized = (WSAStartup(MAKEWORD(2, 2), &wsaData) == 0);
 

@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import java.io.DataOutputStream
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 
@@ -330,6 +331,31 @@ object HidReportSender {
             isDaemon = true
             priority = Thread.MAX_PRIORITY
         }
+    }
+
+    // Touch diagnostics (reset every time they are read): where does a hiccup come from?
+    //  - maxInputGap: longest silence between two consecutive touch moves (Android / panel side)
+    //  - maxSend:     longest time one frame spent inside the network send (USB network side)
+    //  - maxQueue:    most frames waiting for the send thread at once
+    private val touchSeq = AtomicInteger(0)
+    private val touchPending = AtomicInteger(0)
+    @Volatile private var touchLastEnqueueNs = 0L
+    @Volatile private var touchMaxInputGapNs = 0L
+    @Volatile private var touchMaxSendNs = 0L
+    @Volatile private var touchMaxQueue = 0
+
+    class TouchStats(val maxInputGapMs: Float, val maxSendMs: Float, val maxQueue: Int)
+
+    fun consumeTouchStats(): TouchStats {
+        val stats = TouchStats(
+            maxInputGapMs = touchMaxInputGapNs / 1_000_000f,
+            maxSendMs = touchMaxSendNs / 1_000_000f,
+            maxQueue = touchMaxQueue
+        )
+        touchMaxInputGapNs = 0L
+        touchMaxSendNs = 0L
+        touchMaxQueue = 0
+        return stats
     }
 
     // Coalescing state for lag-free trackpad updates
@@ -937,12 +963,28 @@ object HidReportSender {
             (cx and 0xFF).toByte(),
             ((cx shr 8) and 0xFF).toByte(),
             (cy and 0xFF).toByte(),
-            ((cy shr 8) and 0xFF).toByte()
+            ((cy shr 8) and 0xFF).toByte(),
+            (touchSeq.getAndIncrement() and 0xFF).toByte()
         )
+
+        val nowNs = System.nanoTime()
+        val lastNs = touchLastEnqueueNs
+        if (state == 2 && lastNs != 0L) {
+            val gap = nowNs - lastNs
+            if (gap > touchMaxInputGapNs) touchMaxInputGapNs = gap
+        }
+        touchLastEnqueueNs = if (state == 2 || state == 1) nowNs else 0L
+        val queued = touchPending.incrementAndGet()
+        if (queued > touchMaxQueue) touchMaxQueue = queued
+
         touchExecutor.execute {
+            val startNs = System.nanoTime()
             try {
                 backend.sendTouchReport(report)
             } catch (_: Exception) { }
+            val tookNs = System.nanoTime() - startNs
+            if (tookNs > touchMaxSendNs) touchMaxSendNs = tookNs
+            touchPending.decrementAndGet()
         }
     }
 

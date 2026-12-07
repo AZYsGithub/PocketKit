@@ -220,10 +220,13 @@ class UsbBridgeServer(
         sendFrame(TYPE_TABLET, report, 5)
     }
 
-    /** `[id 0..9, state (0 up, 1 down, 2 move, 3 cancel), xLo, xHi, yLo, yHi]`, x/y normalized 0..32767. */
+    /**
+     * `[id 0..9, state (0 up, 1 down, 2 move, 3 cancel), xLo, xHi, yLo, yHi, seq]`, x/y normalized
+     * 0..32767, seq = wrapping frame counter so the PC can report lost frames.
+     */
     fun sendTouchReport(report: ByteArray) {
-        if (report.size < 6) return
-        sendFrame(TYPE_TOUCH, report, 6)
+        if (report.size < 7) return
+        sendFrame(TYPE_TOUCH, report, 7)
     }
 
     private fun sendFrame(type: Byte, payload: ByteArray, length: Int): Boolean {

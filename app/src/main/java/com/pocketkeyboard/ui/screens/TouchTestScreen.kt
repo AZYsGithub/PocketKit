@@ -11,9 +11,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -24,7 +26,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.pocketkeyboard.hid.HidReportSender
 import com.pocketkeyboard.viewmodel.TransportMode
+import kotlinx.coroutines.delay
 
 private const val TOUCH_MAX_COORD = 32767
 private const val TOUCH_MAX_CONTACTS = 10
@@ -48,7 +52,25 @@ fun TouchTestScreen(
     val currentReady by rememberUpdatedState(ready)
 
     val contacts = remember { mutableStateMapOf<Int, Offset>() }
+    val eventCounter = remember { IntArray(1) }
     var eventCount by remember { mutableIntStateOf(0) }
+    var lastStats by remember { mutableStateOf<HidReportSender.TouchStats?>(null) }
+    var peakGapMs by remember { mutableStateOf(0f) }
+    var peakSendMs by remember { mutableStateOf(0f) }
+    var peakQueue by remember { mutableIntStateOf(0) }
+
+    // Publish counters and diagnostics twice a second instead of on every touch event.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(500)
+            eventCount = eventCounter[0]
+            val st = HidReportSender.consumeTouchStats()
+            lastStats = st
+            if (st.maxInputGapMs > peakGapMs) peakGapMs = st.maxInputGapMs
+            if (st.maxSendMs > peakSendMs) peakSendMs = st.maxSendMs
+            if (st.maxQueue > peakQueue) peakQueue = st.maxQueue
+        }
+    }
     val dotColor = MaterialTheme.colorScheme.primary
     val ringColor = MaterialTheme.colorScheme.onPrimary
 
@@ -64,6 +86,24 @@ fun TouchTestScreen(
         )
         Text(
             text = "Contacts: ${contacts.size}   Events sent: $eventCount",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+        )
+        Text(
+            text = lastStats?.let {
+                "Last 0.5 s: worst touch gap %.0f ms, worst send %.0f ms, queue %d".format(
+                    it.maxInputGapMs, it.maxSendMs, it.maxQueue
+                )
+            } ?: "Last 0.5 s: -",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            text = "Peak since opening: touch gap %.0f ms, send %.0f ms, queue %d".format(
+                peakGapMs, peakSendMs, peakQueue
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
@@ -90,7 +130,7 @@ fun TouchTestScreen(
                             }
                             if (currentReady) {
                                 currentOnTouch(slot, state, lastX[slot], lastY[slot])
-                                eventCount++
+                                eventCounter[0]++
                             }
                         }
 
