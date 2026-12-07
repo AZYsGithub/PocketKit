@@ -658,7 +658,8 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
                         sendKbd = { usbBridgeServer.sendKeyboardReport(it) },
                         sendMouse = { usbBridgeServer.sendMouseReport(it) },
                         sendGamepad = { usbBridgeServer.sendGamepadReport(it) },
-                        sendTablet = { usbBridgeServer.sendTabletReport(it) }
+                        sendTablet = { usbBridgeServer.sendTabletReport(it) },
+                        sendTouch = { usbBridgeServer.sendTouchReport(it) }
                     )
                     if (openResult.isSuccess) {
                         usbBridgeSenderOpen = true
@@ -997,6 +998,11 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ── Settings setters (persisted) ──
+
+    /** Multi-touch test: forwards one contact to the PC bridge (USB Bridge transport only). */
+    fun onTouchContact(id: Int, state: Int, x: Int, y: Int) {
+        HidReportSender.sendTouchAsync(id, state, x, y)
+    }
 
     fun setSlideToKeys(enabled: Boolean) {
         _slideToKeys.value = enabled

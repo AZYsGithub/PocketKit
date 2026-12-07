@@ -53,6 +53,7 @@ class UsbBridgeServer(
         const val TYPE_PING: Byte = 0x04
         const val TYPE_PONG: Byte = 0x05
         const val TYPE_TABLET: Byte = 0x06
+        const val TYPE_TOUCH: Byte = 0x07
 
         private const val UDP_TIMEOUT_MS = 2500L
         private val PONG_FRAME = byteArrayOf(HEADER_0, HEADER_1, TYPE_PONG, 0x00, TYPE_PONG)
@@ -217,6 +218,12 @@ class UsbBridgeServer(
     fun sendTabletReport(report: ByteArray) {
         if (report.size < 5) return
         sendFrame(TYPE_TABLET, report, 5)
+    }
+
+    /** `[id 0..9, state (0 up, 1 down, 2 move, 3 cancel), xLo, xHi, yLo, yHi]`, x/y normalized 0..32767. */
+    fun sendTouchReport(report: ByteArray) {
+        if (report.size < 6) return
+        sendFrame(TYPE_TOUCH, report, 6)
     }
 
     private fun sendFrame(type: Byte, payload: ByteArray, length: Int): Boolean {

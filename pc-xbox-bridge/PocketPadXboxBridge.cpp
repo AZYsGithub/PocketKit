@@ -1,5 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00  // Touch injection (InjectTouchInput) needs the Windows 8+ headers
+#endif
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -79,6 +82,9 @@ static constexpr BYTE V2_TYPE_KEYBOARD = 0x03;
 static constexpr BYTE V2_TYPE_PING = 0x04;
 static constexpr BYTE V2_TYPE_PONG = 0x05;
 static constexpr BYTE V2_TYPE_TABLET = 0x06;
+// Multi-touch contact: [id 0..9, state (0=up 1=down 2=move 3=cancel), xLo, xHi, yLo, yHi]
+// x/y are normalized 0..32767 over the primary monitor.
+static constexpr BYTE V2_TYPE_TOUCH = 0x07;
 static constexpr BYTE V2_PING_FRAME[5] = { V2_HEADER_0, V2_HEADER_1, V2_TYPE_PING, 0x00, V2_TYPE_PING };
 static constexpr BYTE V2_PONG_FRAME[5] = { V2_HEADER_0, V2_HEADER_1, V2_TYPE_PONG, 0x00, V2_TYPE_PONG };
 
@@ -532,6 +538,16 @@ public:
         applyTabletValues(buttons, rawX, rawY);
     }
 
+    void applyTouchReport(const BYTE payload[6]) {
+        const BYTE id = payload[0];
+        const BYTE state = payload[1];
+        const uint16_t rawX = static_cast<uint16_t>(payload[2]) |
+                              (static_cast<uint16_t>(payload[3]) << 8);
+        const uint16_t rawY = static_cast<uint16_t>(payload[4]) |
+                              (static_cast<uint16_t>(payload[5]) << 8);
+        applyTouchValues(id, state, rawX, rawY);
+    }
+
     void applyKeyboardReport(const BYTE payload[8]) {
         const BYTE newMods = payload[0];
         std::array<BYTE, 6> newKeys{};
@@ -593,6 +609,7 @@ public:
     }
 
     void releaseAll() {
+        releaseTouches();
         hasLastTablet_ = false;
         const BYTE zeroMouse[4]{};
         const BYTE zeroKbd[8]{};
@@ -601,6 +618,142 @@ public:
     }
 
 private:
+    struct TouchContact {
+        bool active = false;
+        LONG x = 0;
+        LONG y = 0;
+    };
+
+    using InitTouchFn = BOOL(WINAPI*)(UINT32, DWORD);
+    using InjectTouchFn = BOOL(WINAPI*)(UINT32, const POINTER_TOUCH_INFO*);
+
+    bool ensureTouchReady() {
+        if (touchInitTried_) {
+            return touchReady_;
+        }
+        touchInitTried_ = true;
+
+        // Touch injection takes physical pixels, so opt out of DPI virtualization first.
+        SetProcessDPIAware();
+
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32 != nullptr) {
+            initTouch_ = reinterpret_cast<InitTouchFn>(GetProcAddress(user32, "InitializeTouchInjection"));
+            injectTouch_ = reinterpret_cast<InjectTouchFn>(GetProcAddress(user32, "InjectTouchInput"));
+        }
+        if (initTouch_ == nullptr || injectTouch_ == nullptr) {
+            std::fprintf(stderr, "[WARN] Touch injection API not available (needs Windows 8 or newer).\n");
+            return false;
+        }
+        if (!initTouch_(static_cast<UINT32>(touch_.size()), TOUCH_FEEDBACK_NONE)) {
+            std::fprintf(stderr, "[WARN] InitializeTouchInjection failed (Win32 error %lu).\n", GetLastError());
+            return false;
+        }
+        touchReady_ = true;
+        std::printf("[OK] Touch injection ready (%d x %d primary display).\n",
+                    GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        return true;
+    }
+
+    static void fillTouchInfo(POINTER_TOUCH_INFO& info, UINT32 id, const TouchContact& c, UINT32 flags) {
+        info = POINTER_TOUCH_INFO{};
+        info.pointerInfo.pointerType = PT_TOUCH;
+        info.pointerInfo.pointerId = id;
+        info.pointerInfo.pointerFlags = flags;
+        info.pointerInfo.ptPixelLocation.x = c.x;
+        info.pointerInfo.ptPixelLocation.y = c.y;
+        info.touchFlags = TOUCH_FLAG_NONE;
+        info.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
+        info.rcContact.left = c.x - 2;
+        info.rcContact.right = c.x + 2;
+        info.rcContact.top = c.y - 2;
+        info.rcContact.bottom = c.y + 2;
+        info.orientation = 90;
+        info.pressure = 32000;
+    }
+
+    void applyTouchValues(BYTE id, BYTE state, uint16_t rawX, uint16_t rawY) {
+        if (id >= touch_.size() || !ensureTouchReady()) {
+            return;
+        }
+
+        const LONG screenW = std::max<LONG>(1, GetSystemMetrics(SM_CXSCREEN));
+        const LONG screenH = std::max<LONG>(1, GetSystemMetrics(SM_CYSCREEN));
+        const LONG px = static_cast<LONG>(
+            (static_cast<int64_t>(std::min<uint16_t>(rawX, 32767)) * (screenW - 1)) / 32767);
+        const LONG py = static_cast<LONG>(
+            (static_cast<int64_t>(std::min<uint16_t>(rawY, 32767)) * (screenH - 1)) / 32767);
+
+        const bool isUp = (state == 0 || state == 3);
+        TouchContact& contact = touch_[id];
+        if (isUp && !contact.active) {
+            return;
+        }
+        const bool isDown = !isUp && !contact.active;  // first sample of a contact (also a late "move")
+        contact.x = px;
+        contact.y = py;
+        contact.active = true;
+
+        POINTER_TOUCH_INFO infos[10]{};
+        UINT32 count = 0;
+        for (size_t i = 0; i < touch_.size(); ++i) {
+            if (!touch_[i].active) {
+                continue;
+            }
+            UINT32 flags = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+            if (i == id) {
+                if (isDown) {
+                    flags = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+                } else if (isUp) {
+                    flags = POINTER_FLAG_UP;
+                }
+            }
+            fillTouchInfo(infos[count++], static_cast<UINT32>(i), touch_[i], flags);
+        }
+
+        if (!injectTouch_(count, infos)) {
+            std::fprintf(stderr, "[WARN] InjectTouchInput failed (Win32 error %lu); resetting touch state.\n",
+                         GetLastError());
+            for (auto& c : touch_) {
+                c.active = false;
+            }
+            return;
+        }
+        if (isDown) {
+            std::printf("[TOUCH] down id=%u at %ld,%ld\n", static_cast<unsigned>(id), px, py);
+        } else if (isUp) {
+            std::printf("[TOUCH] up   id=%u\n", static_cast<unsigned>(id));
+        }
+        if (isUp) {
+            contact.active = false;
+        }
+    }
+
+    void releaseTouches() {
+        if (!touchReady_ || injectTouch_ == nullptr) {
+            return;
+        }
+        POINTER_TOUCH_INFO infos[10]{};
+        UINT32 count = 0;
+        for (size_t i = 0; i < touch_.size(); ++i) {
+            if (touch_[i].active) {
+                fillTouchInfo(infos[count++], static_cast<UINT32>(i), touch_[i], POINTER_FLAG_UP);
+            }
+        }
+        if (count > 0) {
+            injectTouch_(count, infos);
+        }
+        for (auto& c : touch_) {
+            c.active = false;
+        }
+    }
+
+    std::array<TouchContact, 10> touch_{};
+    bool touchInitTried_ = false;
+    bool touchReady_ = false;
+    InitTouchFn initTouch_ = nullptr;
+    InjectTouchFn injectTouch_ = nullptr;
+
     void applyMouseValues(BYTE buttons, int32_t dx, int32_t dy, int32_t wheel) {
         INPUT inputs[6]{};
         UINT count = 0;
@@ -1090,6 +1243,12 @@ static void dispatchV2Payload(
         case V2_TYPE_TABLET:
             if (len >= 5) {
                 injector.applyTabletReport(payload);
+            }
+            break;
+
+        case V2_TYPE_TOUCH:
+            if (len >= 6) {
+                injector.applyTouchReport(payload);
             }
             break;
 

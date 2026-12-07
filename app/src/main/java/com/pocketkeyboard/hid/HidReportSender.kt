@@ -13,6 +13,9 @@ interface HidOutputBackend {
     val mouseAvailable: Boolean
     val gamepadAvailable: Boolean
     val tabletAvailable: Boolean
+    /** Multi-touch injection on the PC; only the USB Bridge transport (PocketPadXboxBridge.exe) offers it. */
+    val touchAvailable: Boolean
+        get() = false
     val mousePollIntervalMs: Long
     val gamepadPollIntervalMs: Long
         get() = mousePollIntervalMs
@@ -22,6 +25,7 @@ interface HidOutputBackend {
     fun sendMouseReport(report: ByteArray)
     fun sendGamepadReport(report: ByteArray)
     fun sendTabletReport(report: ByteArray)
+    fun sendTouchReport(report: ByteArray) { }
     fun close()
 }
 
@@ -269,12 +273,14 @@ private class UsbBridgeOutputBackend(
     private val sendKbd: (ByteArray) -> Result<Unit>,
     private val sendMouse: (ByteArray) -> Unit,
     private val sendGamepad: (ByteArray) -> Unit,
-    private val sendTablet: (ByteArray) -> Unit
+    private val sendTablet: (ByteArray) -> Unit,
+    private val sendTouch: (ByteArray) -> Unit = { }
 ) : HidOutputBackend {
 
     override val mouseAvailable: Boolean = true
     override val gamepadAvailable: Boolean = true
     override val tabletAvailable: Boolean = true
+    override val touchAvailable: Boolean = true
     override val mousePollIntervalMs: Long = 1L
     override val gamepadPollIntervalMs: Long = 2L
     override val tabletPollIntervalMs: Long = 1L
@@ -286,6 +292,8 @@ private class UsbBridgeOutputBackend(
     override fun sendGamepadReport(report: ByteArray) = sendGamepad(report)
 
     override fun sendTabletReport(report: ByteArray) = sendTablet(report)
+
+    override fun sendTouchReport(report: ByteArray) = sendTouch(report)
 
     override fun close() {
         // Transport lifecycle is managed by UsbBridgeServer.
@@ -310,6 +318,15 @@ object HidReportSender {
 
     private val kbdExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "PocketKeyboard-KbdWorker").apply {
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+        }
+    }
+
+    // Multi-touch contacts must arrive in order (down -> moves -> up), so they use a plain FIFO
+    // single-thread executor instead of the coalescing workers.
+    private val touchExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PocketKeyboard-TouchWorker").apply {
             isDaemon = true
             priority = Thread.MAX_PRIORITY
         }
@@ -414,11 +431,12 @@ object HidReportSender {
         sendKbd: (ByteArray) -> Result<Unit>,
         sendMouse: (ByteArray) -> Unit,
         sendGamepad: (ByteArray) -> Unit,
-        sendTablet: (ByteArray) -> Unit
+        sendTablet: (ByteArray) -> Unit,
+        sendTouch: (ByteArray) -> Unit = { }
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             close()
-            val backend = UsbBridgeOutputBackend(sendKbd, sendMouse, sendGamepad, sendTablet)
+            val backend = UsbBridgeOutputBackend(sendKbd, sendMouse, sendGamepad, sendTablet, sendTouch)
             activeBackend = backend
             startMouseWorker()
             startGamepadWorker()
@@ -902,6 +920,29 @@ object HidReportSender {
         }
         if (threadToWake != null) {
             LockSupport.unpark(threadToWake)
+        }
+    }
+
+    // ── Multi-touch injection (USB Bridge only) ──
+
+    /** state: 0 = up, 1 = down, 2 = move, 3 = cancel. x/y: normalized 0..32767 over the PC's primary display. */
+    fun sendTouchAsync(id: Int, state: Int, x: Int, y: Int) {
+        val backend = activeBackend
+        if (backend?.touchAvailable != true) return
+        val cx = x.coerceIn(0, 32767)
+        val cy = y.coerceIn(0, 32767)
+        val report = byteArrayOf(
+            id.toByte(),
+            state.toByte(),
+            (cx and 0xFF).toByte(),
+            ((cx shr 8) and 0xFF).toByte(),
+            (cy and 0xFF).toByte(),
+            ((cy shr 8) and 0xFF).toByte()
+        )
+        touchExecutor.execute {
+            try {
+                backend.sendTouchReport(report)
+            } catch (_: Exception) { }
         }
     }
 

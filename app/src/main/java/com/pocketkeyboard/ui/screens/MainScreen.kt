@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.TouchApp
@@ -83,6 +84,7 @@ enum class AppPage(val title: String) {
     TABLET("Tablet"),
     FOUR_KEY("4K"),
     CONTROLLER("Gamepad"),
+    TOUCH("Touch"),
     SETTINGS("Settings")
 }
 
@@ -233,6 +235,7 @@ fun MainScreen(
                 currentPage == AppPage.TABLET ||
                 currentPage == AppPage.FOUR_KEY ||
                 currentPage == AppPage.CONTROLLER ||
+                currentPage == AppPage.TOUCH ||
                 (currentPage == AppPage.FULL_KEYBOARD && isPortrait && verticalKeyboardTrackpad)
         )
     }
@@ -316,6 +319,7 @@ fun MainScreen(
                                     AppPage.TABLET -> Icons.Filled.Brush
                                     AppPage.FOUR_KEY -> Icons.Filled.ViewColumn
                                     AppPage.CONTROLLER -> Icons.Filled.SportsEsports
+                                    AppPage.TOUCH -> Icons.Filled.PanTool
                                     AppPage.SETTINGS -> Icons.Filled.Settings
                                 }
                                 Tab(
@@ -583,6 +587,15 @@ fun MainScreen(
                             onRightStickChange = viewModel::setGamepadRightStick,
                             onTriggerChange = viewModel::setGamepadTrigger,
                             onResetGamepad = viewModel::resetGamepadState,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AppPage.TOUCH -> {
+                        TouchTestScreen(
+                            hidArmed = hidArmed,
+                            transportMode = transportMode,
+                            onTouch = viewModel::onTouchContact,
                             modifier = Modifier.weight(1f)
                         )
                     }
