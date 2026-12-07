@@ -122,6 +122,11 @@ fun MainScreen(
     val holdModifiersMode by viewModel.holdModifiersMode.collectAsState()
     val verticalKeyboardTrackpad by viewModel.verticalKeyboardTrackpad.collectAsState()
     val slideToKeys by viewModel.slideToKeys.collectAsState()
+    val slideToKeys4k by viewModel.slideToKeys4k.collectAsState()
+    val showLockHint by viewModel.showLockHint.collectAsState()
+    val showTouchDebug by viewModel.showTouchDebug.collectAsState()
+    val showQualityOnTouch by viewModel.showQualityOnTouch.collectAsState()
+    val displayQuality by viewModel.displayQuality.collectAsState()
     val trackpadSensitivity by viewModel.trackpadSensitivity.collectAsState()
     val controllerStyle by viewModel.controllerStyle.collectAsState()
     val tabletInputMode by viewModel.tabletInputMode.collectAsState()
@@ -563,6 +568,7 @@ fun MainScreen(
                             bindings = fourKeyBindings,
                             hapticsEnabled = fourKeyHaptics,
                             showKeyNames = fourKeyShowKeyNames,
+                            slideBetweenLanes = slideToKeys4k,
                             isFocusLocked = isFocusLocked,
                             onEnterFocusLock = { viewModel.setFocusLocked(true) },
                             onLanePressed = viewModel::setFourKeyLanePressed,
@@ -595,6 +601,10 @@ fun MainScreen(
                         TouchTestScreen(
                             hidArmed = hidArmed,
                             transportMode = transportMode,
+                            quality = displayQuality,
+                            showQualityControls = showQualityOnTouch,
+                            showDebug = showTouchDebug,
+                            onSelectPreset = viewModel::setDisplayPreset,
                             onTouch = viewModel::onTouchContact,
                             onDisplayRequest = viewModel::sendDisplayRequest,
                             modifier = Modifier.weight(1f)
@@ -606,6 +616,11 @@ fun MainScreen(
                             holdModifiersMode = holdModifiersMode,
                             verticalKeyboardTrackpad = verticalKeyboardTrackpad,
                             slideToKeys = slideToKeys,
+                            slideToKeys4k = slideToKeys4k,
+                            showLockHint = showLockHint,
+                            showTouchDebug = showTouchDebug,
+                            showQualityOnTouch = showQualityOnTouch,
+                            displayQuality = displayQuality,
                             trackpadSensitivity = trackpadSensitivity,
                             controllerStyle = controllerStyle,
                             tabletInputMode = tabletInputMode,
@@ -626,6 +641,12 @@ fun MainScreen(
                             onToggleHoldModifiers = viewModel::setHoldModifiersMode,
                             onToggleVerticalKeyboardTrackpad = viewModel::setVerticalKeyboardTrackpad,
                             onToggleSlideToKeys = viewModel::setSlideToKeys,
+                            onToggleSlideToKeys4k = viewModel::setSlideToKeys4k,
+                            onToggleShowLockHint = viewModel::setShowLockHint,
+                            onToggleShowTouchDebug = viewModel::setShowTouchDebug,
+                            onToggleShowQualityOnTouch = viewModel::setShowQualityOnTouch,
+                            onSelectDisplayPreset = viewModel::setDisplayPreset,
+                            onSetDisplayCustom = viewModel::setDisplayCustom,
                             onTrackpadSensitivityChange = viewModel::setTrackpadSensitivity,
                             onSelectControllerStyle = viewModel::setControllerStyle,
                             onSelectTabletInputMode = viewModel::setTabletInputMode,
@@ -652,7 +673,7 @@ fun MainScreen(
                 }
             }
 
-            if (isFocusLocked) {
+            if (isFocusLocked && showLockHint) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopCenter)

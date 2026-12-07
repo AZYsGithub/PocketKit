@@ -546,16 +546,32 @@ public:
             return;
         }
         const ULONGLONG now = GetTickCount64();
-        if (now - lastTouchInjectMs_ < 80) {
+
+        // A held finger is repeated by the phone every ~50 ms. A contact that has been silent for
+        // 300 ms lost its "up" packet (or the phone went away): lift it, otherwise Windows keeps
+        // the touch captured and the physical mouse stays frozen at that spot.
+        bool anyStale = false;
+        for (const auto& c : touch_) {
+            if (c.active && now - c.lastMs > 300) {
+                anyStale = true;
+            }
+        }
+        if (!anyStale && now - lastTouchInjectMs_ < 80) {
             return;
         }
+
         POINTER_TOUCH_INFO infos[10]{};
+        bool staleFlags[10]{};
         UINT32 count = 0;
         for (size_t i = 0; i < touch_.size(); ++i) {
-            if (touch_[i].active) {
-                fillTouchInfo(infos[count++], static_cast<UINT32>(i), touch_[i],
-                              POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+            if (!touch_[i].active) {
+                continue;
             }
+            const bool stale = (now - touch_[i].lastMs > 300);
+            staleFlags[i] = stale;
+            fillTouchInfo(infos[count++], static_cast<UINT32>(i), touch_[i],
+                          stale ? static_cast<UINT32>(POINTER_FLAG_UP)
+                                : static_cast<UINT32>(POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT));
         }
         if (count == 0) {
             return;
@@ -564,6 +580,14 @@ public:
         if (!injectTouch_(count, infos)) {
             for (auto& c : touch_) {
                 c.active = false;
+            }
+            return;
+        }
+        for (size_t i = 0; i < touch_.size(); ++i) {
+            if (staleFlags[i]) {
+                touch_[i].active = false;
+                std::printf("[TOUCH] lifted contact id=%u (no frames for 300 ms; lost 'up' packet?)\n",
+                            static_cast<unsigned>(i));
             }
         }
     }
@@ -653,6 +677,7 @@ private:
         bool active = false;
         LONG x = 0;
         LONG y = 0;
+        ULONGLONG lastMs = 0;  // when the phone last reported this contact
     };
 
     // Diagnostics: report lost frames (sequence jump) and long silences while a finger is down.
@@ -759,6 +784,7 @@ private:
         contact.x = px;
         contact.y = py;
         contact.active = true;
+        contact.lastMs = GetTickCount64();
 
         POINTER_TOUCH_INFO infos[10]{};
         UINT32 count = 0;
@@ -1637,7 +1663,7 @@ private:
         std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
         mutableCmd.push_back(L'\0');
         const BOOL ok = CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
-                                       CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS, nullptr,
+                                       CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr,
                                        nullptr, &si, &pi);
         if (log != INVALID_HANDLE_VALUE) {
             CloseHandle(log);

@@ -53,6 +53,7 @@ fun FourKeyScreen(
     bindings: List<FourKeyBinding>,
     hapticsEnabled: Boolean,
     showKeyNames: Boolean,
+    slideBetweenLanes: Boolean,
     isFocusLocked: Boolean,
     onEnterFocusLock: () -> Unit,
     onLanePressed: (laneIndex: Int, pressed: Boolean) -> Unit,
@@ -61,6 +62,7 @@ fun FourKeyScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val currentSlide by rememberUpdatedState(slideBetweenLanes)
     val pressedLanes = remember { mutableStateListOf(false, false, false, false) }
 
     DisposableEffect(Unit) {
@@ -139,6 +141,25 @@ fun FourKeyScreen(
                         val pointerToLane = HashMap<PointerId, Int>()
                         val laneCounts = IntArray(4)
 
+                        fun pressLane(lane: Int) {
+                            laneCounts[lane]++
+                            if (laneCounts[lane] == 1) {
+                                pressedLanes[lane] = true
+                                if (currentHaptics) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onLanePressed(lane, true)
+                            }
+                        }
+
+                        fun releaseLane(lane: Int) {
+                            laneCounts[lane] = (laneCounts[lane] - 1).coerceAtLeast(0)
+                            if (laneCounts[lane] == 0) {
+                                pressedLanes[lane] = false
+                                onLanePressed(lane, false)
+                            }
+                        }
+
                         while (true) {
                             val event = awaitPointerEvent()
                             val widthF = size.width.toFloat().coerceAtLeast(1f)
@@ -149,26 +170,29 @@ fun FourKeyScreen(
                                         .toInt()
                                         .coerceIn(0, 3)
                                     pointerToLane[change.id] = lane
-                                    laneCounts[lane]++
-                                    if (laneCounts[lane] == 1) {
-                                        pressedLanes[lane] = true
-                                        if (currentHaptics) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        onLanePressed(lane, true)
-                                    }
+                                    pressLane(lane)
                                     change.consume()
                                 } else if (!change.pressed && change.previousPressed) {
                                     val lane = pointerToLane.remove(change.id)
                                     if (lane != null) {
-                                        laneCounts[lane] = (laneCounts[lane] - 1).coerceAtLeast(0)
-                                        if (laneCounts[lane] == 0) {
-                                            pressedLanes[lane] = false
-                                            onLanePressed(lane, false)
-                                        }
+                                        releaseLane(lane)
                                     }
                                     change.consume()
                                 } else if (change.pressed) {
+                                    // Slide: a finger that moves onto another lane presses it, then lets go of the old one.
+                                    if (currentSlide) {
+                                        val current = pointerToLane[change.id]
+                                        if (current != null) {
+                                            val lane = ((change.position.x / widthF) * 4f)
+                                                .toInt()
+                                                .coerceIn(0, 3)
+                                            if (lane != current) {
+                                                pointerToLane[change.id] = lane
+                                                pressLane(lane)
+                                                releaseLane(current)
+                                            }
+                                        }
+                                    }
                                     change.consume()
                                 }
                             }

@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pocketkeyboard.viewmodel.ControllerStyle
+import com.pocketkeyboard.video.DisplayPresets
+import com.pocketkeyboard.video.DisplayQuality
 import com.pocketkeyboard.viewmodel.FocusUnlockKey
 import com.pocketkeyboard.viewmodel.FourKeyBinding
 import com.pocketkeyboard.viewmodel.FourKeyCatalog
@@ -56,6 +58,11 @@ fun SettingsScreen(
     holdModifiersMode: Boolean,
     verticalKeyboardTrackpad: Boolean,
     slideToKeys: Boolean,
+    slideToKeys4k: Boolean,
+    showLockHint: Boolean,
+    showTouchDebug: Boolean,
+    showQualityOnTouch: Boolean,
+    displayQuality: DisplayQuality,
     trackpadSensitivity: Float,
     controllerStyle: ControllerStyle,
     tabletInputMode: TabletInputMode,
@@ -76,6 +83,12 @@ fun SettingsScreen(
     onToggleHoldModifiers: (Boolean) -> Unit,
     onToggleVerticalKeyboardTrackpad: (Boolean) -> Unit,
     onToggleSlideToKeys: (Boolean) -> Unit,
+    onToggleSlideToKeys4k: (Boolean) -> Unit,
+    onToggleShowLockHint: (Boolean) -> Unit,
+    onToggleShowTouchDebug: (Boolean) -> Unit,
+    onToggleShowQualityOnTouch: (Boolean) -> Unit,
+    onSelectDisplayPreset: (String) -> Unit,
+    onSetDisplayCustom: (height: Int, fps: Int, mbps: Int) -> Unit,
     onTrackpadSensitivityChange: (Float) -> Unit,
     onSelectControllerStyle: (ControllerStyle) -> Unit,
     onSelectTabletInputMode: (TabletInputMode) -> Unit,
@@ -663,6 +676,13 @@ fun SettingsScreen(
                         onCheckedChange = onToggleFourKeyHaptics
                     )
                 }
+
+                SettingSwitchRow(
+                    title = "Slide between lanes",
+                    subtitle = "Sliding a finger onto another lane presses that lane and releases the previous one.",
+                    checked = slideToKeys4k,
+                    onCheckedChange = onToggleSlideToKeys4k
+                )
             }
         }
 
@@ -709,6 +729,145 @@ fun SettingsScreen(
                     text = focusUnlockKey.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                SettingSwitchRow(
+                    title = "Show unlock hint while locked",
+                    subtitle = "The small \"Locked \u2022 Press Vol+ to exit\" badge at the top. Off hides it completely.",
+                    checked = showLockHint,
+                    onCheckedChange = onToggleShowLockHint
+                )
+            }
+        }
+
+        // ── PC Display & Touch Settings ──
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "PC Display & Touch",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Used by the Touch page over USB tethering. The picture needs ffmpeg.exe next to PocketPadXboxBridge.exe.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "Display Quality",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    DisplayPresets.all.forEach { preset ->
+                        FilterChip(
+                            selected = !displayQuality.isCustom && displayQuality.presetId == preset.id,
+                            onClick = { onSelectDisplayPreset(preset.id) },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                    FilterChip(
+                        selected = displayQuality.isCustom,
+                        onClick = {
+                            onSetDisplayCustom(displayQuality.height, displayQuality.fps, displayQuality.mbps)
+                        },
+                        label = { Text("Custom") }
+                    )
+                }
+                Text(
+                    text = "Current: ${displayQuality.summary}" +
+                        if (displayQuality.experimental) {
+                            "\nExperimental: needs a fast PC encoder (NVENC / Quick Sync / AMF), a strong USB link and a phone decoder that handles it. Drop to 60 fps if it stutters."
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (displayQuality.isCustom) {
+                    Text(
+                        text = "Resolution (height)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        DisplayPresets.customHeights.forEach { h ->
+                            FilterChip(
+                                selected = displayQuality.height == h,
+                                onClick = { onSetDisplayCustom(h, displayQuality.fps, displayQuality.mbps) },
+                                label = { Text("${h}p") }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Frame rate",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        DisplayPresets.customFps.forEach { f ->
+                            FilterChip(
+                                selected = displayQuality.fps == f,
+                                onClick = { onSetDisplayCustom(displayQuality.height, f, displayQuality.mbps) },
+                                label = { Text("$f fps") }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Bitrate",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "${displayQuality.mbps} Mbps",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = displayQuality.mbps.toFloat(),
+                        onValueChange = {
+                            onSetDisplayCustom(displayQuality.height, displayQuality.fps, it.roundToInt())
+                        },
+                        valueRange = 2f..80f,
+                        steps = 77
+                    )
+                }
+
+                HorizontalDivider()
+
+                SettingSwitchRow(
+                    title = "Show quality picker on the Touch page",
+                    subtitle = "Off: quality can only be changed here in Settings.",
+                    checked = showQualityOnTouch,
+                    onCheckedChange = onToggleShowQualityOnTouch
+                )
+                SettingSwitchRow(
+                    title = "Show touch debug info",
+                    subtitle = "Contact / event counters and worst touch gap, send time and queue on the Touch page.",
+                    checked = showTouchDebug,
+                    onCheckedChange = onToggleShowTouchDebug
                 )
             }
         }
@@ -844,6 +1003,37 @@ fun SettingsScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
         )
     }
 }

@@ -5,6 +5,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -38,17 +41,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.pocketkeyboard.hid.HidReportSender
+import com.pocketkeyboard.video.DisplayPresets
+import com.pocketkeyboard.video.DisplayQuality
 import com.pocketkeyboard.video.VideoReceiver
 import com.pocketkeyboard.viewmodel.TransportMode
 import kotlinx.coroutines.delay
 
 private const val TOUCH_MAX_COORD = 32767
 private const val TOUCH_MAX_CONTACTS = 10
-
-// Display stream request (the PC scales to this height, keeping the aspect ratio).
-private const val DISPLAY_HEIGHT = 1080
-private const val DISPLAY_FPS = 60
-private const val DISPLAY_MBPS = 20
 
 /**
  * PC display + multi-touch (USB Bridge over USB tethering).
@@ -62,6 +62,10 @@ private const val DISPLAY_MBPS = 20
 fun TouchTestScreen(
     hidArmed: Boolean,
     transportMode: TransportMode,
+    quality: DisplayQuality,
+    showQualityControls: Boolean,
+    showDebug: Boolean,
+    onSelectPreset: (String) -> Unit,
     onTouch: (id: Int, state: Int, x: Int, y: Int) -> Unit,
     onDisplayRequest: (enable: Boolean, height: Int, fps: Int, mbps: Int) -> Unit,
     modifier: Modifier = Modifier
@@ -94,33 +98,38 @@ fun TouchTestScreen(
         )
     }
 
-    // Publish counters and diagnostics twice a second instead of on every touch event.
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(500)
-            eventCount = eventCounter[0]
-            val st = HidReportSender.consumeTouchStats()
-            lastStats = st
-            if (st.maxInputGapMs > peakGapMs) peakGapMs = st.maxInputGapMs
-            if (st.maxSendMs > peakSendMs) peakSendMs = st.maxSendMs
-            if (st.maxQueue > peakQueue) peakQueue = st.maxQueue
+    // Debug counters, only collected while the debug overlay is switched on in Settings.
+    LaunchedEffect(showDebug) {
+        if (showDebug) {
+            while (true) {
+                delay(500)
+                eventCount = eventCounter[0]
+                val st = HidReportSender.consumeTouchStats()
+                lastStats = st
+                if (st.maxInputGapMs > peakGapMs) peakGapMs = st.maxInputGapMs
+                if (st.maxSendMs > peakSendMs) peakSendMs = st.maxSendMs
+                if (st.maxQueue > peakQueue) peakQueue = st.maxQueue
+            }
         }
     }
 
     // Display stream: listen for the video, then ask the bridge to start (and keep asking once a
-    // second; the bridge stops streaming when the requests stop).
-    LaunchedEffect(showDisplay && ready, surface) {
+    // second; the bridge stops streaming when the requests stop). Changing the quality restarts it.
+    LaunchedEffect(showDisplay && ready, surface, quality.height, quality.fps, quality.mbps) {
         val s = surface
         if (showDisplay && ready && s != null) {
+            val height = quality.height
+            val fps = quality.fps
+            val mbps = quality.mbps
             receiver.start(s)
             try {
                 while (true) {
-                    currentOnDisplayRequest(true, DISPLAY_HEIGHT, DISPLAY_FPS, DISPLAY_MBPS)
+                    currentOnDisplayRequest(true, height, fps, mbps)
                     delay(1000)
                 }
             } finally {
                 receiver.stop()
-                currentOnDisplayRequest(false, DISPLAY_HEIGHT, DISPLAY_FPS, DISPLAY_MBPS)
+                currentOnDisplayRequest(false, height, fps, mbps)
             }
         }
     }
@@ -158,7 +167,7 @@ fun TouchTestScreen(
                 )
                 Text(
                     text = if (showDisplay && videoStatus.isNotEmpty()) videoStatus
-                    else "Streams the PC display here (ffmpeg.exe next to the bridge, ${DISPLAY_HEIGHT}p$DISPLAY_FPS)",
+                    else "Streams the PC display here (${quality.summary})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -170,30 +179,59 @@ fun TouchTestScreen(
                 enabled = ready
             )
         }
-        Text(
-            text = "Contacts: ${contacts.size}   Events sent: $eventCount",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
-        )
-        Text(
-            text = lastStats?.let {
-                "Last 0.5 s: worst touch gap %.0f ms, worst send %.0f ms, queue %d".format(
-                    it.maxInputGapMs, it.maxSendMs, it.maxQueue
-                )
-            } ?: "Last 0.5 s: -",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Text(
-            text = "Peak since opening: touch gap %.0f ms, send %.0f ms, queue %d".format(
-                peakGapMs, peakSendMs, peakQueue
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-        )
+
+        if (showQualityControls) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DisplayPresets.all.forEach { preset ->
+                    FilterChip(
+                        selected = !quality.isCustom && quality.presetId == preset.id,
+                        onClick = { onSelectPreset(preset.id) },
+                        label = { Text(preset.shortLabel) }
+                    )
+                }
+                if (quality.isCustom) {
+                    FilterChip(
+                        selected = true,
+                        onClick = { },
+                        label = { Text("custom") }
+                    )
+                }
+            }
+        }
+
+        if (showDebug) {
+            Text(
+                text = "Contacts: ${contacts.size}   Events sent: $eventCount",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+            )
+            Text(
+                text = lastStats?.let {
+                    "Last 0.5 s: worst touch gap %.0f ms, worst send %.0f ms, queue %d".format(
+                        it.maxInputGapMs, it.maxSendMs, it.maxQueue
+                    )
+                } ?: "Last 0.5 s: -",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "Peak since opening: touch gap %.0f ms, send %.0f ms, queue %d".format(
+                    peakGapMs, peakSendMs, peakQueue
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+            )
+        }
+        Spacer(modifier = Modifier.padding(bottom = 4.dp))
 
         Box(
             modifier = Modifier

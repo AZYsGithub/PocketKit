@@ -951,12 +951,71 @@ object HidReportSender {
 
     // ── Multi-touch injection (USB Bridge only) ──
 
+    // Held-contact bookkeeping: while a finger stays down the phone repeats its last position every
+    // ~50 ms (the PC lifts a contact that goes silent for 300 ms, which also recovers from a lost
+    // "up" packet), and "up" / "cancel" are sent twice because UDP gives no delivery guarantee.
+    private val touchLock = Any()
+    private val touchActive = BooleanArray(10)
+    private val touchX = IntArray(10)
+    private val touchY = IntArray(10)
+    private val touchSentNs = LongArray(10)
+    private var touchKeepalive: java.util.concurrent.ScheduledExecutorService? = null
+
+    private fun ensureTouchKeepalive() {
+        if (touchKeepalive != null) return
+        synchronized(touchLock) {
+            if (touchKeepalive != null) return
+            val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "PocketKeyboard-TouchKeepalive").apply { isDaemon = true }
+            }
+            scheduler.scheduleWithFixedDelay(
+                { touchKeepaliveTick() },
+                50L, 50L, java.util.concurrent.TimeUnit.MILLISECONDS
+            )
+            touchKeepalive = scheduler
+        }
+    }
+
+    private fun touchKeepaliveTick() {
+        val backend = activeBackend ?: return
+        if (!backend.touchAvailable) return
+        val now = System.nanoTime()
+        synchronized(touchLock) {
+            for (i in touchActive.indices) {
+                if (touchActive[i] && now - touchSentNs[i] >= 40_000_000L) {
+                    touchSentNs[i] = now
+                    enqueueTouch(backend, i, 2, touchX[i], touchY[i], countGap = false)
+                }
+            }
+        }
+    }
+
     /** state: 0 = up, 1 = down, 2 = move, 3 = cancel. x/y: normalized 0..32767 over the PC's primary display. */
     fun sendTouchAsync(id: Int, state: Int, x: Int, y: Int) {
         val backend = activeBackend
         if (backend?.touchAvailable != true) return
         val cx = x.coerceIn(0, 32767)
         val cy = y.coerceIn(0, 32767)
+        if (state == 1 || state == 2) ensureTouchKeepalive()
+        synchronized(touchLock) {
+            if (id in touchActive.indices) {
+                if (state == 0 || state == 3) {
+                    touchActive[id] = false
+                } else {
+                    touchActive[id] = true
+                    touchX[id] = cx
+                    touchY[id] = cy
+                    touchSentNs[id] = System.nanoTime()
+                }
+            }
+            enqueueTouch(backend, id, state, cx, cy, countGap = true)
+            if (state == 0 || state == 3) {
+                enqueueTouch(backend, id, state, cx, cy, countGap = false)
+            }
+        }
+    }
+
+    private fun enqueueTouch(backend: HidOutputBackend, id: Int, state: Int, cx: Int, cy: Int, countGap: Boolean) {
         val report = byteArrayOf(
             id.toByte(),
             state.toByte(),
@@ -967,13 +1026,15 @@ object HidReportSender {
             (touchSeq.getAndIncrement() and 0xFF).toByte()
         )
 
-        val nowNs = System.nanoTime()
-        val lastNs = touchLastEnqueueNs
-        if (state == 2 && lastNs != 0L) {
-            val gap = nowNs - lastNs
-            if (gap > touchMaxInputGapNs) touchMaxInputGapNs = gap
+        if (countGap) {
+            val nowNs = System.nanoTime()
+            val lastNs = touchLastEnqueueNs
+            if (state == 2 && lastNs != 0L) {
+                val gap = nowNs - lastNs
+                if (gap > touchMaxInputGapNs) touchMaxInputGapNs = gap
+            }
+            touchLastEnqueueNs = if (state == 2 || state == 1) nowNs else 0L
         }
-        touchLastEnqueueNs = if (state == 2 || state == 1) nowNs else 0L
         val queued = touchPending.incrementAndGet()
         if (queued > touchMaxQueue) touchMaxQueue = queued
 

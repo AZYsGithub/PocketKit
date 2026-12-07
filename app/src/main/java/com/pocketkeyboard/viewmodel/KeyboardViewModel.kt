@@ -20,6 +20,8 @@ import com.pocketkeyboard.hid.UsbBridgeStatus
 import com.pocketkeyboard.hid.UsbGadgetManager
 import com.pocketkeyboard.root.RootShell
 import com.pocketkeyboard.ui.components.KeyDef
+import com.pocketkeyboard.video.DisplayPresets
+import com.pocketkeyboard.video.DisplayQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -321,6 +323,40 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         prefs.getBoolean("slide_to_keys", false)
     )
     val slideToKeys: StateFlow<Boolean> = _slideToKeys.asStateFlow()
+
+    // 4K mode: sliding a finger from one lane onto another presses the new lane and releases the old one
+    private val _slideToKeys4k = MutableStateFlow(
+        prefs.getBoolean("slide_to_keys_4k", false)
+    )
+    val slideToKeys4k: StateFlow<Boolean> = _slideToKeys4k.asStateFlow()
+
+    // "Locked - press Vol+ to exit" badge while Lock mode is active
+    private val _showLockHint = MutableStateFlow(
+        prefs.getBoolean("show_lock_hint", true)
+    )
+    val showLockHint: StateFlow<Boolean> = _showLockHint.asStateFlow()
+
+    // Touch page: debug counters / quality picker visibility
+    private val _showTouchDebug = MutableStateFlow(
+        prefs.getBoolean("show_touch_debug", false)
+    )
+    val showTouchDebug: StateFlow<Boolean> = _showTouchDebug.asStateFlow()
+
+    private val _showQualityOnTouch = MutableStateFlow(
+        prefs.getBoolean("show_quality_on_touch", true)
+    )
+    val showQualityOnTouch: StateFlow<Boolean> = _showQualityOnTouch.asStateFlow()
+
+    // PC display stream quality (preset id, or "custom" with its own values)
+    private val _displayQuality = MutableStateFlow(
+        DisplayQuality(
+            presetId = prefs.getString("display_preset", DisplayPresets.DEFAULT_ID) ?: DisplayPresets.DEFAULT_ID,
+            customHeight = prefs.getInt("display_custom_height", 1080).coerceIn(240, 2160),
+            customFps = prefs.getInt("display_custom_fps", 60).coerceIn(15, 120),
+            customMbps = prefs.getInt("display_custom_mbps", 20).coerceIn(2, 80)
+        )
+    )
+    val displayQuality: StateFlow<DisplayQuality> = _displayQuality.asStateFlow()
 
     // Trackpad pointer sensitivity multiplier (0.5x - 2.5x)
     private val _trackpadSensitivity = MutableStateFlow(
@@ -1029,6 +1065,49 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun setSlideToKeys(enabled: Boolean) {
         _slideToKeys.value = enabled
         prefs.edit().putBoolean("slide_to_keys", enabled).apply()
+    }
+
+    fun setSlideToKeys4k(enabled: Boolean) {
+        _slideToKeys4k.value = enabled
+        prefs.edit().putBoolean("slide_to_keys_4k", enabled).apply()
+    }
+
+    fun setShowLockHint(enabled: Boolean) {
+        _showLockHint.value = enabled
+        prefs.edit().putBoolean("show_lock_hint", enabled).apply()
+    }
+
+    fun setShowTouchDebug(enabled: Boolean) {
+        _showTouchDebug.value = enabled
+        prefs.edit().putBoolean("show_touch_debug", enabled).apply()
+    }
+
+    fun setShowQualityOnTouch(enabled: Boolean) {
+        _showQualityOnTouch.value = enabled
+        prefs.edit().putBoolean("show_quality_on_touch", enabled).apply()
+    }
+
+    fun setDisplayPreset(presetId: String) {
+        if (DisplayPresets.byId(presetId) == null) return
+        _displayQuality.value = _displayQuality.value.copy(presetId = presetId)
+        prefs.edit().putString("display_preset", presetId).apply()
+    }
+
+    /** Switches to the custom quality and stores its values. */
+    fun setDisplayCustom(height: Int, fps: Int, mbps: Int) {
+        val q = DisplayQuality(
+            presetId = DisplayPresets.CUSTOM_ID,
+            customHeight = height.coerceIn(240, 2160),
+            customFps = fps.coerceIn(15, 120),
+            customMbps = mbps.coerceIn(2, 80)
+        )
+        _displayQuality.value = q
+        prefs.edit()
+            .putString("display_preset", DisplayPresets.CUSTOM_ID)
+            .putInt("display_custom_height", q.customHeight)
+            .putInt("display_custom_fps", q.customFps)
+            .putInt("display_custom_mbps", q.customMbps)
+            .apply()
     }
 
     fun setVerticalKeyboardTrackpad(enabled: Boolean) {
