@@ -1536,7 +1536,8 @@ public:
         const ULONGLONG now = GetTickCount64();
         const bool want = g_displayRequest.enabled.load() &&
                           (now - g_displayRequest.lastMs.load()) < 4000;
-        const int height = std::clamp(g_displayRequest.height.load(), 240, 2160);
+        const int rawHeight = g_displayRequest.height.load();
+        const int height = rawHeight <= 0 ? 0 : std::clamp(rawHeight, 240, 2160);  // 0 = native resolution
         const int fps = std::clamp(g_displayRequest.fps.load(), 15, 120);
         const int mbps = std::clamp(g_displayRequest.mbps.load(), 2, 80);
 
@@ -1554,11 +1555,17 @@ public:
         if (process_ != nullptr) {
             if (height != height_ || fps != fps_ || mbps != mbps_) {
                 stop();  // settings changed: restart below
+                encoderIndex_ = 0;
             } else if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
                 if (!stable_ && now - startedMs_ > 3000) {
                     stable_ = true;
-                    std::printf("[VIDEO] Streaming %dp%d via %s to %s.\n", height_, fps_,
-                                kEncoders[encoderIndex_].name, phoneIp.c_str());
+                    if (height_ == 0) {
+                        std::printf("[VIDEO] Streaming native resolution @ %d fps via %s to %s.\n", fps_,
+                                    current().name, phoneIp.c_str());
+                    } else {
+                        std::printf("[VIDEO] Streaming %dp @ %d fps via %s to %s.\n", height_, fps_,
+                                    current().name, phoneIp.c_str());
+                    }
                     std::fflush(stdout);
                 }
                 return;
@@ -1567,10 +1574,9 @@ public:
                 const bool wasStable = stable_;
                 stop();
                 if (!wasStable) {
-                    std::printf("[VIDEO] %s failed to start (see pocketpad-ffmpeg.log).\n",
-                                kEncoders[encoderIndex_].name);
+                    std::printf("[VIDEO] %s failed to start (see pocketpad-ffmpeg.log).\n", current().name);
                     ++encoderIndex_;
-                    if (encoderIndex_ >= kEncoderCount) {
+                    if (encoderIndex_ >= encoderCount()) {
                         std::printf("[VIDEO] No working encoder/capture. Is ffmpeg.exe (v6+ with ddagrab) next to the bridge? Retrying in 10 s.\n");
                         encoderIndex_ = 0;
                         retryNotBeforeMs_ = now + 10000;
@@ -1603,14 +1609,37 @@ private:
     struct Encoder {
         const char* name;
         const wchar_t* args;
+        bool zeroCopy;  // takes the captured GPU (d3d11) frames directly: no CPU copy / conversion
     };
-    static constexpr int kEncoderCount = 4;
-    static constexpr Encoder kEncoders[kEncoderCount] = {
-        { "h264_nvenc", L" -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -rc cbr -bf 0 -profile:v high" },
-        { "h264_qsv",   L" -c:v h264_qsv -preset veryfast -look_ahead 0 -async_depth 1 -bf 0 -profile:v high" },
-        { "h264_amf",   L" -c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -bf 0" },
-        { "libx264",    L" -c:v libx264 -preset ultrafast -tune zerolatency -bf 0 -profile:v high" },
+
+    static constexpr const wchar_t* kNvencArgs =
+        L" -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -rc cbr -bf 0 -profile:v high";
+    static constexpr const wchar_t* kQsvArgs =
+        L" -c:v h264_qsv -preset veryfast -look_ahead 0 -async_depth 1 -bf 0 -profile:v high";
+    static constexpr const wchar_t* kAmfArgs =
+        L" -c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -bf 0";
+    static constexpr const wchar_t* kX264Args =
+        L" -c:v libx264 -preset ultrafast -tune zerolatency -bf 0 -profile:v high";
+
+    static constexpr int kEncoderTotal = 6;
+    static constexpr Encoder kEncoders[kEncoderTotal] = {
+        { "h264_nvenc (GPU zero-copy)", kNvencArgs, true },
+        { "h264_nvenc", kNvencArgs, false },
+        { "h264_qsv", kQsvArgs, false },
+        { "h264_amf (GPU zero-copy)", kAmfArgs, true },
+        { "h264_amf", kAmfArgs, false },
+        { "libx264", kX264Args, false },
     };
+
+    // Native resolution tries the zero-copy GPU paths first; scaled output needs the frames in
+    // system memory (ffmpeg's scaler runs on the CPU), so zero-copy entries are skipped there.
+    int encoderCount() const { return nativeMode_ ? 6 : 4; }
+    const Encoder& current() const {
+        static const int kNativeOrder[6] = { 0, 1, 2, 3, 4, 5 };
+        static const int kScaledOrder[4] = { 1, 2, 4, 5 };
+        const int i = std::min(encoderIndex_, encoderCount() - 1);
+        return kEncoders[nativeMode_ ? kNativeOrder[i] : kScaledOrder[i]];
+    }
 
     static std::wstring exeDir() {
         wchar_t path[MAX_PATH]{};
@@ -1621,6 +1650,12 @@ private:
     }
 
     void launch(const std::string& phoneIp, int height, int fps, int mbps, ULONGLONG now) {
+        nativeMode_ = (height == 0);
+        if (encoderIndex_ >= encoderCount()) {
+            encoderIndex_ = 0;
+        }
+        const Encoder& enc = current();
+
         const std::wstring dir = exeDir();
         std::wstring ffmpeg = dir + L"ffmpeg.exe";
         if (GetFileAttributesW(ffmpeg.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -1630,10 +1665,18 @@ private:
         const int bufK = std::max(200, mbps * 1000 / fps * 2);
         const std::wstring ip(phoneIp.begin(), phoneIp.end());
         std::wstring cmd = L"\"" + ffmpeg + L"\" -hide_banner -loglevel warning -nostdin";
-        cmd += L" -f lavfi -i \"ddagrab=output_idx=0:framerate=" + std::to_wstring(fps) +
-               L":draw_mouse=1,hwdownload,format=bgra\"";
-        cmd += L" -vf \"scale=-2:" + std::to_wstring(height) + L":flags=fast_bilinear,format=nv12\"";
-        cmd += kEncoders[encoderIndex_].args;
+        cmd += L" -f lavfi -i \"ddagrab=output_idx=0:framerate=" + std::to_wstring(fps) + L":draw_mouse=1";
+        if (!(nativeMode_ && enc.zeroCopy)) {
+            cmd += L",hwdownload,format=bgra";
+        }
+        cmd += L"\"";
+        if (!nativeMode_) {
+            cmd += L" -vf \"scale=-2:" + std::to_wstring(height) + L":flags=fast_bilinear,format=nv12\"";
+        } else if (!enc.zeroCopy) {
+            cmd += L" -vf \"format=nv12\"";
+        }
+        cmd += enc.args;
+        cmd += L" -flags low_delay";
         cmd += L" -b:v " + std::to_wstring(mbps) + L"M -maxrate " + std::to_wstring(mbps) +
                L"M -bufsize " + std::to_wstring(bufK) + L"k -g " + std::to_wstring(fps * 2);
         cmd += L" -bsf:v dump_extra=freq=keyframe -f h264 -flush_packets 1 \"tcp://" + ip + L":" +
@@ -1646,7 +1689,7 @@ private:
                                  FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
         if (log != INVALID_HANDLE_VALUE) {
-            const std::string header = std::string("\r\n== launching ") + kEncoders[encoderIndex_].name + " ==\r\n";
+            const std::string header = std::string("\r\n== launching ") + enc.name + " ==\r\n";
             DWORD written = 0;
             WriteFile(log, header.data(), static_cast<DWORD>(header.size()), &written, nullptr);
         }
@@ -1682,14 +1725,15 @@ private:
         height_ = height;
         fps_ = fps;
         mbps_ = mbps;
-        std::printf("[VIDEO] Starting capture with %s...\n", kEncoders[encoderIndex_].name);
+        std::printf("[VIDEO] Starting capture with %s...\n", enc.name);
         std::fflush(stdout);
     }
 
     HANDLE process_ = nullptr;
     bool stable_ = false;
+    bool nativeMode_ = false;
     int encoderIndex_ = 0;
-    int height_ = 0;
+    int height_ = -1;
     int fps_ = 0;
     int mbps_ = 0;
     ULONGLONG startedMs_ = 0;

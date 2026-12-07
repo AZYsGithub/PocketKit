@@ -15,10 +15,15 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -65,6 +70,8 @@ fun TouchTestScreen(
     quality: DisplayQuality,
     showQualityControls: Boolean,
     showDebug: Boolean,
+    isFocusLocked: Boolean,
+    onEnterFocusLock: () -> Unit,
     onSelectPreset: (String) -> Unit,
     onTouch: (id: Int, state: Int, x: Int, y: Int) -> Unit,
     onDisplayRequest: (enable: Boolean, height: Int, fps: Int, mbps: Int) -> Unit,
@@ -88,6 +95,7 @@ fun TouchTestScreen(
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var videoStatus by remember { mutableStateOf("") }
+    var latencyText by remember { mutableStateOf("") }
     val receiver = remember {
         VideoReceiver(
             onVideoSize = { w, h ->
@@ -109,6 +117,13 @@ fun TouchTestScreen(
                 if (st.maxInputGapMs > peakGapMs) peakGapMs = st.maxInputGapMs
                 if (st.maxSendMs > peakSendMs) peakSendMs = st.maxSendMs
                 if (st.maxQueue > peakQueue) peakQueue = st.maxQueue
+                latencyText = if (receiver.streamToDecoderMs >= 0f && receiver.decodeToScreenMs >= 0f) {
+                    "Display: stream to decoder %.0f ms (includes waiting for the next frame), decode to screen %.0f ms".format(
+                        receiver.streamToDecoderMs, receiver.decodeToScreenMs
+                    )
+                } else {
+                    ""
+                }
             }
         }
     }
@@ -145,16 +160,36 @@ fun TouchTestScreen(
     val ringColor = MaterialTheme.colorScheme.onPrimary
     val hasVideoSize = showDisplay && videoWidth > 0 && videoHeight > 0
 
-    Column(modifier = modifier.fillMaxSize().padding(8.dp)) {
-        Text(
-            text = when {
-                ready -> "Connected over USB Bridge. Touch the pad; the PC reacts as if you touched its screen."
-                transportMode != TransportMode.USB_BRIDGE -> "Needs the USB Bridge transport (USB tethering) with the updated PocketPadXboxBridge.exe running."
-                else -> "Waiting for the PC bridge to connect..."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
-        )
+    Column(modifier = modifier.fillMaxSize().padding(if (isFocusLocked) 0.dp else 8.dp)) {
+        // Lock mode: nothing but the (letterboxed) PC screen / touch pad.
+        if (!isFocusLocked) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = when {
+                    ready -> "Connected over USB Bridge. Touch the pad; the PC reacts as if you touched its screen."
+                    transportMode != TransportMode.USB_BRIDGE -> "Needs the USB Bridge transport (USB tethering) with the updated PocketPadXboxBridge.exe running."
+                    else -> "Waiting for the PC bridge to connect..."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            AssistChip(
+                onClick = onEnterFocusLock,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("Lock") }
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -230,8 +265,17 @@ fun TouchTestScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
             )
+            if (latencyText.isNotEmpty()) {
+                Text(
+                    text = latencyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                )
+            }
         }
         Spacer(modifier = Modifier.padding(bottom = 4.dp))
+        }
 
         Box(
             modifier = Modifier

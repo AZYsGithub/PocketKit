@@ -604,6 +604,8 @@ fun MainScreen(
                             quality = displayQuality,
                             showQualityControls = showQualityOnTouch,
                             showDebug = showTouchDebug,
+                            isFocusLocked = isFocusLocked,
+                            onEnterFocusLock = { viewModel.setFocusLocked(true) },
                             onSelectPreset = viewModel::setDisplayPreset,
                             onTouch = viewModel::onTouchContact,
                             onDisplayRequest = viewModel::sendDisplayRequest,

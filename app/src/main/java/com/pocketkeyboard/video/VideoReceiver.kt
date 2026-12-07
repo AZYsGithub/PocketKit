@@ -28,6 +28,14 @@ class VideoReceiver(
         private const val MAX_AU = 4 * 1024 * 1024
     }
 
+    /** Smoothed timings (ms) for the debug overlay; < 0 until the first frame was measured. */
+    @Volatile var streamToDecoderMs = -1f
+        private set
+    @Volatile var decodeToScreenMs = -1f
+        private set
+
+    private val queuedAtNs = LongArray(64)
+
     @Volatile private var running = false
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var clientSocket: Socket? = null
@@ -105,6 +113,9 @@ class VideoReceiver(
             format.setInteger(MediaFormat.KEY_PRIORITY, 0)
             format.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
         }
+        // Vendor switches that stop the decoder from holding back frames (ignored where unknown).
+        format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+        format.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
         val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.configure(format, surface, null, 0)
         codec.start()
@@ -121,10 +132,13 @@ class VideoReceiver(
             var len = 0
             val au = AccessUnit()
             var ptsUs = 0L
+            streamToDecoderMs = -1f
+            decodeToScreenMs = -1f
 
             while (running) {
                 val n = input.read(readBuf)
                 if (n < 0) break
+                val readNs = System.nanoTime()
                 if (len + n > data.size) {
                     if (len + n > MAX_AU * 2) {
                         len = 0 // runaway garbage: resynchronise on the next start code
@@ -150,6 +164,7 @@ class VideoReceiver(
                         ptsUs += 16_666L
                         au.reset()
                     }
+                    if (au.size == 0) au.firstNs = readNs
                     au.append(data, s, next - s)
                     if (isSlice) au.hasSlice = true
                     if (nalType == 5) au.isKey = true
@@ -180,8 +195,14 @@ class VideoReceiver(
         buffer.clear()
         buffer.put(au.bytes, 0, au.size)
         val flags = if (au.isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        val nowNs = System.nanoTime()
+        queuedAtNs[((ptsUs / 16_666L) and 63L).toInt()] = nowNs
+        streamToDecoderMs = smooth(streamToDecoderMs, (nowNs - au.firstNs) / 1_000_000f)
         codec.queueInputBuffer(index, 0, au.size, ptsUs, flags)
     }
+
+    private fun smooth(previous: Float, sample: Float): Float =
+        if (previous < 0f) sample else previous * 0.9f + sample * 0.1f
 
     private fun drainOutput(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
@@ -189,24 +210,47 @@ class VideoReceiver(
             while (decoding) {
                 val index = codec.dequeueOutputBuffer(info, 10_000)
                 when {
-                    index >= 0 -> codec.releaseOutputBuffer(index, true)
-                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val f = codec.outputFormat
-                        var w = f.getInteger(MediaFormat.KEY_WIDTH)
-                        var h = f.getInteger(MediaFormat.KEY_HEIGHT)
-                        if (f.containsKey("crop-right") && f.containsKey("crop-left")) {
-                            w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1
+                    index >= 0 -> {
+                        // If newer pictures are already waiting (a burst after a hiccup), show only
+                        // the newest one instead of replaying the backlog frame by frame.
+                        var toRender = index
+                        var renderedPts = info.presentationTimeUs
+                        while (true) {
+                            val next = codec.dequeueOutputBuffer(info, 0)
+                            if (next >= 0) {
+                                codec.releaseOutputBuffer(toRender, false)
+                                toRender = next
+                                renderedPts = info.presentationTimeUs
+                            } else {
+                                if (next == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) publishVideoSize(codec)
+                                break
+                            }
                         }
-                        if (f.containsKey("crop-bottom") && f.containsKey("crop-top")) {
-                            h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
+                        val queuedNs = queuedAtNs[((renderedPts / 16_666L) and 63L).toInt()]
+                        if (queuedNs != 0L) {
+                            decodeToScreenMs = smooth(decodeToScreenMs, (System.nanoTime() - queuedNs) / 1_000_000f)
                         }
-                        onVideoSize(w, h)
+                        codec.releaseOutputBuffer(toRender, true)
                     }
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> publishVideoSize(codec)
                 }
             }
         } catch (_: IllegalStateException) {
             // codec was stopped underneath us
         }
+    }
+
+    private fun publishVideoSize(codec: MediaCodec) {
+        val f = codec.outputFormat
+        var w = f.getInteger(MediaFormat.KEY_WIDTH)
+        var h = f.getInteger(MediaFormat.KEY_HEIGHT)
+        if (f.containsKey("crop-right") && f.containsKey("crop-left")) {
+            w = f.getInteger("crop-right") - f.getInteger("crop-left") + 1
+        }
+        if (f.containsKey("crop-bottom") && f.containsKey("crop-top")) {
+            h = f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
+        }
+        onVideoSize(w, h)
     }
 
     /** Index of the next `00 00 01` at or after [from], or -1. */
@@ -229,6 +273,7 @@ class VideoReceiver(
         var size = 0
         var hasSlice = false
         var isKey = false
+        var firstNs = 0L
 
         fun append(src: ByteArray, offset: Int, length: Int) {
             if (size + length > bytes.size) {

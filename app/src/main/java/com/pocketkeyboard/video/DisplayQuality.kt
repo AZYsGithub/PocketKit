@@ -24,6 +24,8 @@ object DisplayPresets {
         DisplayPreset("1080p30", "1080p · 30 fps", 1080, 30, 12),
         DisplayPreset("1080p60", "1080p · 60 fps", 1080, 60, 20),
         DisplayPreset("1440p60", "1440p · 60 fps (high)", 1440, 60, 35),
+        // height 0 = the PC's own resolution: no scaling, and the GPU zero-copy encoder path when available
+        DisplayPreset("native60", "Native · 60 fps (lowest latency)", 0, 60, 25),
         DisplayPreset("720p120", "720p · 120 fps (experimental)", 720, 120, 25, experimental = true),
         DisplayPreset("1080p120", "1080p · 120 fps (experimental)", 1080, 120, 40, experimental = true)
     )
@@ -48,5 +50,5 @@ data class DisplayQuality(
     val fps: Int get() = preset?.fps ?: customFps
     val mbps: Int get() = preset?.mbps ?: customMbps
     val experimental: Boolean get() = preset?.experimental ?: (fps > 60)
-    val summary: String get() = "${height}p · $fps fps · $mbps Mbps"
+    val summary: String get() = (if (height == 0) "Native" else "${height}p") + " · $fps fps · $mbps Mbps"
 }
