@@ -596,6 +596,7 @@ fun MainScreen(
                             hidArmed = hidArmed,
                             transportMode = transportMode,
                             onTouch = viewModel::onTouchContact,
+                            onDisplayRequest = viewModel::sendDisplayRequest,
                             modifier = Modifier.weight(1f)
                         )
                     }

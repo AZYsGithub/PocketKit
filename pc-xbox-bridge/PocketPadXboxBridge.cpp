@@ -539,6 +539,35 @@ public:
         applyTabletValues(buttons, rawX, rawY);
     }
 
+    // Windows cancels an injected contact (error 1460, timeout) that is not updated for about a
+    // second, and the phone sends nothing while a finger is still. Re-send the held contacts.
+    void pumpTouch() {
+        if (!touchReady_ || injectTouch_ == nullptr) {
+            return;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now - lastTouchInjectMs_ < 80) {
+            return;
+        }
+        POINTER_TOUCH_INFO infos[10]{};
+        UINT32 count = 0;
+        for (size_t i = 0; i < touch_.size(); ++i) {
+            if (touch_[i].active) {
+                fillTouchInfo(infos[count++], static_cast<UINT32>(i), touch_[i],
+                              POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+            }
+        }
+        if (count == 0) {
+            return;
+        }
+        lastTouchInjectMs_ = now;
+        if (!injectTouch_(count, infos)) {
+            for (auto& c : touch_) {
+                c.active = false;
+            }
+        }
+    }
+
     void applyTouchReport(const BYTE* payload, BYTE len) {
         noteTouchFrame(len >= 7 ? static_cast<int>(payload[6]) : -1);
         const BYTE id = payload[0];
@@ -640,7 +669,7 @@ private:
                 anyActive = anyActive || c.active;
             }
             if (anyActive && gapMs > 100.0) {
-                std::printf("[TOUCH] %.0f ms without a touch frame while a finger was down\n", gapMs);
+                std::printf("[TOUCH] %.0f ms without a touch frame while a finger was down (normal if the finger was still)\n", gapMs);
             }
         }
         if (seq >= 0 && lastTouchSeq_ >= 0) {
@@ -656,6 +685,7 @@ private:
         hasLastTouchFrame_ = true;
     }
 
+    ULONGLONG lastTouchInjectMs_ = 0;
     bool hasLastTouchFrame_ = false;
     LONGLONG lastTouchFrameQpc_ = 0;
     int lastTouchSeq_ = -1;
@@ -755,6 +785,7 @@ private:
             }
             return;
         }
+        lastTouchInjectMs_ = GetTickCount64();
         if (isDown) {
             std::printf("[TOUCH] down id=%u at %ld,%ld\n", static_cast<unsigned>(id), px, py);
         } else if (isUp) {
@@ -1248,6 +1279,20 @@ static bool validateV2Frame(const BYTE* data, size_t avail, size_t& frameSizeOut
     return true;
 }
 
+// Phone -> PC: [enable, heightLo, heightHi, fps, mbps]; resent about once a second while the
+// phone is showing the PC display (no request for 4 s stops the stream).
+static constexpr BYTE V2_TYPE_DISPLAY = 0x08;
+static constexpr int PHONE_VIDEO_PORT = 27190;
+
+struct DisplayRequest {
+    std::atomic<bool> enabled{false};
+    std::atomic<int> height{1080};
+    std::atomic<int> fps{60};
+    std::atomic<int> mbps{20};
+    std::atomic<ULONGLONG> lastMs{0};
+};
+static DisplayRequest g_displayRequest;
+
 static void dispatchV2Payload(
     BYTE type,
     const BYTE* payload,
@@ -1285,6 +1330,16 @@ static void dispatchV2Payload(
         case V2_TYPE_TOUCH:
             if (len >= 6) {
                 injector.applyTouchReport(payload, len);
+            }
+            break;
+
+        case V2_TYPE_DISPLAY:
+            if (len >= 5) {
+                g_displayRequest.height.store(static_cast<int>(payload[1]) | (static_cast<int>(payload[2]) << 8));
+                g_displayRequest.fps.store(static_cast<int>(payload[3]));
+                g_displayRequest.mbps.store(static_cast<int>(payload[4]));
+                g_displayRequest.lastMs.store(GetTickCount64());
+                g_displayRequest.enabled.store(payload[0] != 0);
             }
             break;
 
@@ -1441,6 +1496,180 @@ static SOCKET tryConnectUdpBridge(const std::string& ipStr, DWORD timeoutMs) {
     return INVALID_SOCKET;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Display streaming: capture the primary monitor and stream it to the phone as H.264.
+// Prototype built on ffmpeg.exe (put it next to this exe or on PATH): the phone listens on TCP
+// 27190 and sends a V2_TYPE_DISPLAY request once a second; we start/stop ffmpeg accordingly and
+// try hardware encoders first (NVENC, Quick Sync, AMF) before falling back to x264.
+// ---------------------------------------------------------------------------------------------
+class VideoStreamer {
+public:
+    ~VideoStreamer() { stop(); }
+
+    void tick(const std::string& phoneIp) {
+        const ULONGLONG now = GetTickCount64();
+        const bool want = g_displayRequest.enabled.load() &&
+                          (now - g_displayRequest.lastMs.load()) < 4000;
+        const int height = std::clamp(g_displayRequest.height.load(), 240, 2160);
+        const int fps = std::clamp(g_displayRequest.fps.load(), 15, 120);
+        const int mbps = std::clamp(g_displayRequest.mbps.load(), 2, 80);
+
+        if (!want || phoneIp.empty()) {
+            if (process_ != nullptr) {
+                stop();
+                std::printf("[VIDEO] Display streaming stopped.\n");
+                std::fflush(stdout);
+            }
+            encoderIndex_ = 0;
+            retryNotBeforeMs_ = 0;
+            return;
+        }
+
+        if (process_ != nullptr) {
+            if (height != height_ || fps != fps_ || mbps != mbps_) {
+                stop();  // settings changed: restart below
+            } else if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
+                if (!stable_ && now - startedMs_ > 3000) {
+                    stable_ = true;
+                    std::printf("[VIDEO] Streaming %dp%d via %s to %s.\n", height_, fps_,
+                                kEncoders[encoderIndex_].name, phoneIp.c_str());
+                    std::fflush(stdout);
+                }
+                return;
+            } else {
+                // ffmpeg exited by itself.
+                const bool wasStable = stable_;
+                stop();
+                if (!wasStable) {
+                    std::printf("[VIDEO] %s failed to start (see pocketpad-ffmpeg.log).\n",
+                                kEncoders[encoderIndex_].name);
+                    ++encoderIndex_;
+                    if (encoderIndex_ >= kEncoderCount) {
+                        std::printf("[VIDEO] No working encoder/capture. Is ffmpeg.exe (v6+ with ddagrab) next to the bridge? Retrying in 10 s.\n");
+                        encoderIndex_ = 0;
+                        retryNotBeforeMs_ = now + 10000;
+                    }
+                } else {
+                    retryNotBeforeMs_ = now + 1500;  // phone probably closed the video socket
+                }
+                std::fflush(stdout);
+                return;
+            }
+        }
+
+        if (now < retryNotBeforeMs_) {
+            return;
+        }
+        launch(phoneIp, height, fps, mbps, now);
+    }
+
+    void stop() {
+        if (process_ != nullptr) {
+            TerminateProcess(process_, 0);
+            WaitForSingleObject(process_, 500);
+            CloseHandle(process_);
+            process_ = nullptr;
+        }
+        stable_ = false;
+    }
+
+private:
+    struct Encoder {
+        const char* name;
+        const wchar_t* args;
+    };
+    static constexpr int kEncoderCount = 4;
+    static constexpr Encoder kEncoders[kEncoderCount] = {
+        { "h264_nvenc", L" -c:v h264_nvenc -preset p1 -tune ull -zerolatency 1 -rc cbr -bf 0 -profile:v high" },
+        { "h264_qsv",   L" -c:v h264_qsv -preset veryfast -look_ahead 0 -async_depth 1 -bf 0 -profile:v high" },
+        { "h264_amf",   L" -c:v h264_amf -usage ultralowlatency -quality speed -rc cbr -bf 0" },
+        { "libx264",    L" -c:v libx264 -preset ultrafast -tune zerolatency -bf 0 -profile:v high" },
+    };
+
+    static std::wstring exeDir() {
+        wchar_t path[MAX_PATH]{};
+        const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring dir(path, n);
+        const size_t slash = dir.find_last_of(L"\\/");
+        return slash == std::wstring::npos ? L"" : dir.substr(0, slash + 1);
+    }
+
+    void launch(const std::string& phoneIp, int height, int fps, int mbps, ULONGLONG now) {
+        const std::wstring dir = exeDir();
+        std::wstring ffmpeg = dir + L"ffmpeg.exe";
+        if (GetFileAttributesW(ffmpeg.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            ffmpeg = L"ffmpeg.exe";  // fall back to PATH
+        }
+
+        const int bufK = std::max(200, mbps * 1000 / fps * 2);
+        const std::wstring ip(phoneIp.begin(), phoneIp.end());
+        std::wstring cmd = L"\"" + ffmpeg + L"\" -hide_banner -loglevel warning -nostdin";
+        cmd += L" -f lavfi -i \"ddagrab=output_idx=0:framerate=" + std::to_wstring(fps) +
+               L":draw_mouse=1,hwdownload,format=bgra\"";
+        cmd += L" -vf \"scale=-2:" + std::to_wstring(height) + L":flags=fast_bilinear,format=nv12\"";
+        cmd += kEncoders[encoderIndex_].args;
+        cmd += L" -b:v " + std::to_wstring(mbps) + L"M -maxrate " + std::to_wstring(mbps) +
+               L"M -bufsize " + std::to_wstring(bufK) + L"k -g " + std::to_wstring(fps * 2);
+        cmd += L" -bsf:v dump_extra=freq=keyframe -f h264 -flush_packets 1 \"tcp://" + ip + L":" +
+               std::to_wstring(PHONE_VIDEO_PORT) + L"?tcp_nodelay=1\"";
+
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE log = CreateFileW((dir + L"pocketpad-ffmpeg.log").c_str(), FILE_APPEND_DATA,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (log != INVALID_HANDLE_VALUE) {
+            const std::string header = std::string("\r\n== launching ") + kEncoders[encoderIndex_].name + " ==\r\n";
+            DWORD written = 0;
+            WriteFile(log, header.data(), static_cast<DWORD>(header.size()), &written, nullptr);
+        }
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        if (log != INVALID_HANDLE_VALUE) {
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = nullptr;
+            si.hStdOutput = log;
+            si.hStdError = log;
+        }
+        PROCESS_INFORMATION pi{};
+        std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+        mutableCmd.push_back(L'\0');
+        const BOOL ok = CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
+                                       CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS, nullptr,
+                                       nullptr, &si, &pi);
+        if (log != INVALID_HANDLE_VALUE) {
+            CloseHandle(log);
+        }
+        if (!ok) {
+            std::printf("[VIDEO] Could not start ffmpeg (Win32 error %lu). Put ffmpeg.exe next to the bridge.\n",
+                        GetLastError());
+            std::fflush(stdout);
+            retryNotBeforeMs_ = now + 5000;
+            return;
+        }
+        CloseHandle(pi.hThread);
+        process_ = pi.hProcess;
+        startedMs_ = now;
+        stable_ = false;
+        height_ = height;
+        fps_ = fps;
+        mbps_ = mbps;
+        std::printf("[VIDEO] Starting capture with %s...\n", kEncoders[encoderIndex_].name);
+        std::fflush(stdout);
+    }
+
+    HANDLE process_ = nullptr;
+    bool stable_ = false;
+    int encoderIndex_ = 0;
+    int height_ = 0;
+    int fps_ = 0;
+    int mbps_ = 0;
+    ULONGLONG startedMs_ = 0;
+    ULONGLONG retryNotBeforeMs_ = 0;
+};
+
 static void runUdpBridgeSession(
     SOCKET sock,
     const std::string& peerIp,
@@ -1470,6 +1699,7 @@ static void runUdpBridgeSession(
 
     HostInputInjector injector;
     GamepadCoalescer coalescer;
+    VideoStreamer video;
 
     ULONGLONG lastActivityMs = GetTickCount64();
     ULONGLONG lastPingMs = lastActivityMs;
@@ -1547,6 +1777,8 @@ static void runUdpBridgeSession(
         }
 
         coalescer.flush(vigem);
+        injector.pumpTouch();
+        video.tick(peerIp);
 
         if (GetTickCount64() - lastActivityMs > 2500) {
             disconnectReason = "keepalive timeout";
@@ -1932,6 +2164,7 @@ static void runTcpBridgeSession(
         }
 
         coalescer.flush(vigem);
+        injector.pumpTouch();
 
         if (GetTickCount64() - lastActivityMs > 3000) {
             disconnectReason = "keepalive timeout";

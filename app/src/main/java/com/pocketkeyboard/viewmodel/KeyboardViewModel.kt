@@ -1004,6 +1004,18 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         HidReportSender.sendTouchAsync(id, state, x, y)
     }
 
+    /** Asks the PC bridge to stream (or stop streaming) its display to the phone (USB tethering only). */
+    fun sendDisplayRequest(enable: Boolean, height: Int, fps: Int, mbps: Int) {
+        val payload = byteArrayOf(
+            if (enable) 1 else 0,
+            (height and 0xFF).toByte(),
+            ((height shr 8) and 0xFF).toByte(),
+            fps.coerceIn(1, 255).toByte(),
+            mbps.coerceIn(1, 255).toByte()
+        )
+        usbBridgeServer.sendDisplayRequest(payload)
+    }
+
     fun setSlideToKeys(enabled: Boolean) {
         _slideToKeys.value = enabled
         prefs.edit().putBoolean("slide_to_keys", enabled).apply()

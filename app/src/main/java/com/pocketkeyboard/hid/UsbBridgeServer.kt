@@ -54,6 +54,7 @@ class UsbBridgeServer(
         const val TYPE_PONG: Byte = 0x05
         const val TYPE_TABLET: Byte = 0x06
         const val TYPE_TOUCH: Byte = 0x07
+        const val TYPE_DISPLAY: Byte = 0x08
 
         private const val UDP_TIMEOUT_MS = 2500L
         private val PONG_FRAME = byteArrayOf(HEADER_0, HEADER_1, TYPE_PONG, 0x00, TYPE_PONG)
@@ -218,6 +219,12 @@ class UsbBridgeServer(
     fun sendTabletReport(report: ByteArray) {
         if (report.size < 5) return
         sendFrame(TYPE_TABLET, report, 5)
+    }
+
+    /** `[enable, heightLo, heightHi, fps, mbps]`: asks the bridge to stream (or stop streaming) the PC display. */
+    fun sendDisplayRequest(report: ByteArray) {
+        if (report.size < 5) return
+        sendFrame(TYPE_DISPLAY, report, 5)
     }
 
     /**

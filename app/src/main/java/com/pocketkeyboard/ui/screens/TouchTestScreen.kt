@@ -1,14 +1,23 @@
 package com.pocketkeyboard.ui.screens
 
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -26,30 +36,40 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.pocketkeyboard.hid.HidReportSender
+import com.pocketkeyboard.video.VideoReceiver
 import com.pocketkeyboard.viewmodel.TransportMode
 import kotlinx.coroutines.delay
 
 private const val TOUCH_MAX_COORD = 32767
 private const val TOUCH_MAX_CONTACTS = 10
 
+// Display stream request (the PC scales to this height, keeping the aspect ratio).
+private const val DISPLAY_HEIGHT = 1080
+private const val DISPLAY_FPS = 60
+private const val DISPLAY_MBPS = 20
+
 /**
- * Multi-touch injection test (USB Bridge only).
+ * PC display + multi-touch (USB Bridge over USB tethering).
  *
- * Every finger on the pad becomes a real touch contact on the PC's primary display, mapped
- * edge to edge (left/top of the pad = left/top of the screen). Requires the updated
- * PocketPadXboxBridge.exe, which injects the contacts with InjectTouchInput.
+ * Every finger on the pad becomes a real touch contact on the PC's primary display, mapped edge
+ * to edge. With "Show PC screen" on, the pad also shows the PC screen (H.264 from the bridge),
+ * letterboxed to the PC's aspect ratio so touches land exactly where you see them.
+ * Needs the updated PocketPadXboxBridge.exe, and ffmpeg.exe next to it for the picture.
  */
 @Composable
 fun TouchTestScreen(
     hidArmed: Boolean,
     transportMode: TransportMode,
     onTouch: (id: Int, state: Int, x: Int, y: Int) -> Unit,
+    onDisplayRequest: (enable: Boolean, height: Int, fps: Int, mbps: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ready = hidArmed && transportMode == TransportMode.USB_BRIDGE
     val currentOnTouch by rememberUpdatedState(onTouch)
     val currentReady by rememberUpdatedState(ready)
+    val currentOnDisplayRequest by rememberUpdatedState(onDisplayRequest)
 
     val contacts = remember { mutableStateMapOf<Int, Offset>() }
     val eventCounter = remember { IntArray(1) }
@@ -58,6 +78,21 @@ fun TouchTestScreen(
     var peakGapMs by remember { mutableStateOf(0f) }
     var peakSendMs by remember { mutableStateOf(0f) }
     var peakQueue by remember { mutableIntStateOf(0) }
+
+    var showDisplay by remember { mutableStateOf(false) }
+    var surface by remember { mutableStateOf<Surface?>(null) }
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
+    var videoStatus by remember { mutableStateOf("") }
+    val receiver = remember {
+        VideoReceiver(
+            onVideoSize = { w, h ->
+                videoWidth = w
+                videoHeight = h
+            },
+            onStatus = { videoStatus = it }
+        )
+    }
 
     // Publish counters and diagnostics twice a second instead of on every touch event.
     LaunchedEffect(Unit) {
@@ -71,24 +106,75 @@ fun TouchTestScreen(
             if (st.maxQueue > peakQueue) peakQueue = st.maxQueue
         }
     }
+
+    // Display stream: listen for the video, then ask the bridge to start (and keep asking once a
+    // second; the bridge stops streaming when the requests stop).
+    LaunchedEffect(showDisplay && ready, surface) {
+        val s = surface
+        if (showDisplay && ready && s != null) {
+            receiver.start(s)
+            try {
+                while (true) {
+                    currentOnDisplayRequest(true, DISPLAY_HEIGHT, DISPLAY_FPS, DISPLAY_MBPS)
+                    delay(1000)
+                }
+            } finally {
+                receiver.stop()
+                currentOnDisplayRequest(false, DISPLAY_HEIGHT, DISPLAY_FPS, DISPLAY_MBPS)
+            }
+        }
+    }
+    LaunchedEffect(showDisplay) {
+        if (!showDisplay) {
+            videoWidth = 0
+            videoHeight = 0
+            videoStatus = ""
+        }
+    }
+
     val dotColor = MaterialTheme.colorScheme.primary
     val ringColor = MaterialTheme.colorScheme.onPrimary
+    val hasVideoSize = showDisplay && videoWidth > 0 && videoHeight > 0
 
     Column(modifier = modifier.fillMaxSize().padding(8.dp)) {
         Text(
             text = when {
-                ready -> "Touch test: connected over USB Bridge. Touch the pad below; the PC should react as if you touched its screen."
-                transportMode != TransportMode.USB_BRIDGE -> "Touch test needs the USB Bridge transport (USB tethering or ADB) with the updated PocketPadXboxBridge.exe running."
+                ready -> "Connected over USB Bridge. Touch the pad; the PC reacts as if you touched its screen."
+                transportMode != TransportMode.USB_BRIDGE -> "Needs the USB Bridge transport (USB tethering) with the updated PocketPadXboxBridge.exe running."
                 else -> "Waiting for the PC bridge to connect..."
             },
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Show PC screen",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = if (showDisplay && videoStatus.isNotEmpty()) videoStatus
+                    else "Streams the PC display here (ffmpeg.exe next to the bridge, ${DISPLAY_HEIGHT}p$DISPLAY_FPS)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = showDisplay,
+                onCheckedChange = { showDisplay = it },
+                enabled = ready
+            )
+        }
         Text(
             text = "Contacts: ${contacts.size}   Events sent: $eventCount",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
         )
         Text(
             text = lastStats?.let {
@@ -112,70 +198,108 @@ fun TouchTestScreen(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        val slots = HashMap<PointerId, Int>()
-                        val lastX = IntArray(TOUCH_MAX_CONTACTS)
-                        val lastY = IntArray(TOUCH_MAX_CONTACTS)
-
-                        fun send(slot: Int, state: Int, pos: Offset?) {
-                            if (pos != null) {
-                                val w = size.width.coerceAtLeast(1).toFloat()
-                                val h = size.height.coerceAtLeast(1).toFloat()
-                                lastX[slot] = ((pos.x / w).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
-                                lastY[slot] = ((pos.y / h).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
-                            }
-                            if (currentReady) {
-                                currentOnTouch(slot, state, lastX[slot], lastY[slot])
-                                eventCounter[0]++
-                            }
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = (
+                    if (hasVideoSize) {
+                        Modifier.aspectRatio(videoWidth.toFloat() / videoHeight.toFloat())
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                    )
+                    .then(
+                        if (showDisplay) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                         }
+                    )
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            val slots = HashMap<PointerId, Int>()
+                            val lastX = IntArray(TOUCH_MAX_CONTACTS)
+                            val lastY = IntArray(TOUCH_MAX_CONTACTS)
 
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                for (change in event.changes) {
-                                    val id = change.id
-                                    val slot = slots[id]
-                                    if (change.pressed) {
-                                        if (slot == null) {
-                                            if (change.previousPressed) continue
-                                            val free = (0 until TOUCH_MAX_CONTACTS)
-                                                .firstOrNull { it !in slots.values } ?: continue
-                                            slots[id] = free
-                                            contacts[free] = change.position
-                                            send(free, 1, change.position)
-                                        } else if (change.position != change.previousPosition) {
-                                            contacts[slot] = change.position
-                                            send(slot, 2, change.position)
-                                        }
-                                        change.consume()
-                                    } else if (slot != null) {
-                                        slots.remove(id)
-                                        contacts.remove(slot)
-                                        send(slot, 0, change.position)
-                                        change.consume()
-                                    }
+                            fun send(slot: Int, state: Int, pos: Offset?) {
+                                if (pos != null) {
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    val h = size.height.coerceAtLeast(1).toFloat()
+                                    lastX[slot] = ((pos.x / w).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
+                                    lastY[slot] = ((pos.y / h).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
+                                }
+                                if (currentReady) {
+                                    currentOnTouch(slot, state, lastX[slot], lastY[slot])
+                                    eventCounter[0]++
                                 }
                             }
-                        } finally {
-                            // Never leave a finger stuck down on the PC if the page is left mid-touch.
-                            for (slot in slots.values) {
-                                send(slot, 3, null)
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    for (change in event.changes) {
+                                        val id = change.id
+                                        val slot = slots[id]
+                                        if (change.pressed) {
+                                            if (slot == null) {
+                                                if (change.previousPressed) continue
+                                                val free = (0 until TOUCH_MAX_CONTACTS)
+                                                    .firstOrNull { it !in slots.values } ?: continue
+                                                slots[id] = free
+                                                contacts[free] = change.position
+                                                send(free, 1, change.position)
+                                            } else if (change.position != change.previousPosition) {
+                                                contacts[slot] = change.position
+                                                send(slot, 2, change.position)
+                                            }
+                                            change.consume()
+                                        } else if (slot != null) {
+                                            slots.remove(id)
+                                            contacts.remove(slot)
+                                            send(slot, 0, change.position)
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            } finally {
+                                // Never leave a finger stuck down on the PC if the page is left mid-touch.
+                                for (slot in slots.values) {
+                                    send(slot, 3, null)
+                                }
+                                slots.clear()
+                                contacts.clear()
                             }
-                            slots.clear()
-                            contacts.clear()
                         }
                     }
+            ) {
+                if (showDisplay) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(h: SurfaceHolder) {
+                                        surface = h.surface
+                                    }
+
+                                    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) { }
+
+                                    override fun surfaceDestroyed(h: SurfaceHolder) {
+                                        surface = null
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                for ((_, pos) in contacts) {
-                    drawCircle(color = dotColor, radius = 36.dp.toPx(), center = pos)
-                    drawCircle(color = ringColor, radius = 8.dp.toPx(), center = pos)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    for ((_, pos) in contacts) {
+                        drawCircle(color = dotColor, radius = 36.dp.toPx(), center = pos)
+                        drawCircle(color = ringColor, radius = 8.dp.toPx(), center = pos)
+                    }
                 }
             }
         }
