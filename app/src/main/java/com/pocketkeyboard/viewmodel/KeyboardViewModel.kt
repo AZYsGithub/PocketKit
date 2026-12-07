@@ -1005,6 +1005,12 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Asks the PC bridge to stream (or stop streaming) its display to the phone (USB tethering only). */
+    // Network I/O is not allowed on the main thread (the UI calls this from a LaunchedEffect), and
+    // "start" / "stop" requests must keep their order, so they go through one background thread.
+    private val displayRequestExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PocketKeyboard-DisplayRequest").apply { isDaemon = true }
+    }
+
     fun sendDisplayRequest(enable: Boolean, height: Int, fps: Int, mbps: Int) {
         val payload = byteArrayOf(
             if (enable) 1 else 0,
@@ -1013,7 +1019,11 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
             fps.coerceIn(1, 255).toByte(),
             mbps.coerceIn(1, 255).toByte()
         )
-        usbBridgeServer.sendDisplayRequest(payload)
+        displayRequestExecutor.execute {
+            try {
+                usbBridgeServer.sendDisplayRequest(payload)
+            } catch (_: Exception) { }
+        }
     }
 
     fun setSlideToKeys(enabled: Boolean) {
