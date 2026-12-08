@@ -70,6 +70,7 @@ fun TouchTestScreen(
     quality: DisplayQuality,
     showQualityControls: Boolean,
     showDebug: Boolean,
+    showTouchIndicators: Boolean,
     isFocusLocked: Boolean,
     onEnterFocusLock: () -> Unit,
     onSelectPreset: (String) -> Unit,
@@ -377,10 +378,12 @@ fun TouchTestScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    for ((_, pos) in contacts) {
-                        drawCircle(color = dotColor, radius = 36.dp.toPx(), center = pos)
-                        drawCircle(color = ringColor, radius = 8.dp.toPx(), center = pos)
+                if (showTouchIndicators) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        for ((_, pos) in contacts) {
+                            drawCircle(color = dotColor, radius = 36.dp.toPx(), center = pos)
+                            drawCircle(color = ringColor, radius = 8.dp.toPx(), center = pos)
+                        }
                     }
                 }
             }

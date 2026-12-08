@@ -14,6 +14,7 @@
 #include <setupapi.h>
 #include <timeapi.h>
 #include <winioctl.h>
+#include <dxgi.h>
 
 extern "C" {
 #include <hidsdi.h>
@@ -516,6 +517,106 @@ static VkMapping modifierBitToVk(int bit) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Monitor selection (extended / virtual displays). Index 0 is the primary monitor, 1.. are the
+// others ordered left to right, then top to bottom. The phone sends the index with every touch
+// frame and display request, so the picture and the touch always refer to the same monitor.
+// ---------------------------------------------------------------------------------------------
+struct MonitorInfo {
+    RECT rect{};
+    bool primary = false;
+};
+
+static BOOL CALLBACK enumMonitorProc(HMONITOR monitor, HDC, LPRECT, LPARAM param) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(monitor, &mi)) {
+        MonitorInfo info;
+        info.rect = mi.rcMonitor;
+        info.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        reinterpret_cast<std::vector<MonitorInfo>*>(param)->push_back(info);
+    }
+    return TRUE;
+}
+
+static std::vector<MonitorInfo> enumerateMonitors() {
+    std::vector<MonitorInfo> list;
+    EnumDisplayMonitors(nullptr, nullptr, enumMonitorProc, reinterpret_cast<LPARAM>(&list));
+    std::stable_sort(list.begin(), list.end(), [](const MonitorInfo& a, const MonitorInfo& b) {
+        if (a.primary != b.primary) {
+            return a.primary;
+        }
+        if (a.rect.left != b.rect.left) {
+            return a.rect.left < b.rect.left;
+        }
+        return a.rect.top < b.rect.top;
+    });
+    return list;
+}
+
+// Cached for one second: touch frames arrive hundreds of times per second.
+static RECT monitorRect(int index) {
+    static std::vector<MonitorInfo> cache;
+    static ULONGLONG cachedAtMs = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (cache.empty() || now - cachedAtMs > 1000) {
+        cache = enumerateMonitors();
+        cachedAtMs = now;
+    }
+    if (cache.empty()) {
+        RECT r{ 0, 0, std::max(1, static_cast<int>(GetSystemMetrics(SM_CXSCREEN))),
+                std::max(1, static_cast<int>(GetSystemMetrics(SM_CYSCREEN))) };
+        return r;
+    }
+    if (index < 0 || index >= static_cast<int>(cache.size())) {
+        index = 0;
+    }
+    return cache[static_cast<size_t>(index)].rect;
+}
+
+static void printMonitorList() {
+    const std::vector<MonitorInfo> list = enumerateMonitors();
+    for (size_t i = 0; i < list.size(); ++i) {
+        std::printf("[MONITOR] #%u: %ld x %ld at %ld,%ld%s\n", static_cast<unsigned>(i),
+                    list[i].rect.right - list[i].rect.left, list[i].rect.bottom - list[i].rect.top,
+                    list[i].rect.left, list[i].rect.top, list[i].primary ? " (primary)" : "");
+    }
+}
+
+// ddagrab (ffmpeg) captures one DXGI output of the first graphics adapter: find the output whose
+// desktop rectangle is the chosen monitor. Returns -1 when it cannot be determined.
+static int findDxgiOutputIndex(const RECT& target) {
+    HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+    if (dxgi == nullptr) {
+        return -1;
+    }
+    using CreateFactory1Fn = HRESULT(WINAPI*)(REFIID, void**);
+    auto create = reinterpret_cast<CreateFactory1Fn>(GetProcAddress(dxgi, "CreateDXGIFactory1"));
+    static const GUID kFactory1Iid = { 0x770aae78, 0xf26f, 0x4dba, { 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 } };
+    int result = -1;
+    IDXGIFactory1* factory = nullptr;
+    if (create != nullptr && SUCCEEDED(create(kFactory1Iid, reinterpret_cast<void**>(&factory))) && factory != nullptr) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (SUCCEEDED(factory->EnumAdapters1(0, &adapter)) && adapter != nullptr) {
+            for (UINT i = 0; result < 0; ++i) {
+                IDXGIOutput* output = nullptr;
+                if (FAILED(adapter->EnumOutputs(i, &output)) || output == nullptr) {
+                    break;
+                }
+                DXGI_OUTPUT_DESC desc{};
+                if (SUCCEEDED(output->GetDesc(&desc)) && EqualRect(&desc.DesktopCoordinates, &target)) {
+                    result = static_cast<int>(i);
+                }
+                output->Release();
+            }
+            adapter->Release();
+        }
+        factory->Release();
+    }
+    FreeLibrary(dxgi);
+    return result;
+}
+
 class HostInputInjector {
 public:
     ~HostInputInjector() {
@@ -600,7 +701,8 @@ public:
                               (static_cast<uint16_t>(payload[3]) << 8);
         const uint16_t rawY = static_cast<uint16_t>(payload[4]) |
                               (static_cast<uint16_t>(payload[5]) << 8);
-        applyTouchValues(id, state, rawX, rawY);
+        const int monitor = len >= 8 ? static_cast<int>(payload[7]) : 0;
+        applyTouchValues(id, state, rawX, rawY, monitor);
     }
 
     void applyKeyboardReport(const BYTE payload[8]) {
@@ -741,8 +843,8 @@ private:
             return false;
         }
         touchReady_ = true;
-        std::printf("[OK] Touch injection ready (%d x %d primary display).\n",
-                    GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        std::printf("[OK] Touch injection ready. Monitors (0 = primary):\n");
+        printMonitorList();
         return true;
     }
 
@@ -763,17 +865,19 @@ private:
         info.pressure = 32000;
     }
 
-    void applyTouchValues(BYTE id, BYTE state, uint16_t rawX, uint16_t rawY) {
+    void applyTouchValues(BYTE id, BYTE state, uint16_t rawX, uint16_t rawY, int monitor) {
         if (id >= touch_.size() || !ensureTouchReady()) {
             return;
         }
 
-        const LONG screenW = std::max<LONG>(1, GetSystemMetrics(SM_CXSCREEN));
-        const LONG screenH = std::max<LONG>(1, GetSystemMetrics(SM_CYSCREEN));
-        const LONG px = static_cast<LONG>(
-            (static_cast<int64_t>(std::min<uint16_t>(rawX, 32767)) * (screenW - 1)) / 32767);
-        const LONG py = static_cast<LONG>(
-            (static_cast<int64_t>(std::min<uint16_t>(rawY, 32767)) * (screenH - 1)) / 32767);
+        // Normalized 0..32767 maps onto the chosen monitor, wherever it sits on the virtual desktop.
+        const RECT area = monitorRect(monitor);
+        const LONG areaW = std::max<LONG>(1, area.right - area.left);
+        const LONG areaH = std::max<LONG>(1, area.bottom - area.top);
+        const LONG px = area.left + static_cast<LONG>(
+            (static_cast<int64_t>(std::min<uint16_t>(rawX, 32767)) * (areaW - 1)) / 32767);
+        const LONG py = area.top + static_cast<LONG>(
+            (static_cast<int64_t>(std::min<uint16_t>(rawY, 32767)) * (areaH - 1)) / 32767);
 
         const bool isUp = (state == 0 || state == 3);
         TouchContact& contact = touch_[id];
@@ -1315,6 +1419,7 @@ struct DisplayRequest {
     std::atomic<int> height{1080};
     std::atomic<int> fps{60};
     std::atomic<int> mbps{20};
+    std::atomic<int> monitor{0};
     std::atomic<ULONGLONG> lastMs{0};
 };
 static DisplayRequest g_displayRequest;
@@ -1364,6 +1469,7 @@ static void dispatchV2Payload(
                 g_displayRequest.height.store(static_cast<int>(payload[1]) | (static_cast<int>(payload[2]) << 8));
                 g_displayRequest.fps.store(static_cast<int>(payload[3]));
                 g_displayRequest.mbps.store(static_cast<int>(payload[4]));
+                g_displayRequest.monitor.store(len >= 6 ? static_cast<int>(payload[5]) : 0);
                 g_displayRequest.lastMs.store(GetTickCount64());
                 g_displayRequest.enabled.store(payload[0] != 0);
             }
@@ -1540,6 +1646,7 @@ public:
         const int height = rawHeight <= 0 ? 0 : std::clamp(rawHeight, 240, 2160);  // 0 = native resolution
         const int fps = std::clamp(g_displayRequest.fps.load(), 15, 120);
         const int mbps = std::clamp(g_displayRequest.mbps.load(), 2, 80);
+        const int monitor = std::clamp(g_displayRequest.monitor.load(), 0, 7);
 
         if (!want || phoneIp.empty()) {
             if (process_ != nullptr) {
@@ -1553,7 +1660,7 @@ public:
         }
 
         if (process_ != nullptr) {
-            if (height != height_ || fps != fps_ || mbps != mbps_) {
+            if (height != height_ || fps != fps_ || mbps != mbps_ || monitor != monitor_) {
                 stop();  // settings changed: restart below
                 encoderIndex_ = 0;
             } else if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
@@ -1592,7 +1699,7 @@ public:
         if (now < retryNotBeforeMs_) {
             return;
         }
-        launch(phoneIp, height, fps, mbps, now);
+        launch(phoneIp, height, fps, mbps, monitor, now);
     }
 
     void stop() {
@@ -1649,7 +1756,7 @@ private:
         return slash == std::wstring::npos ? L"" : dir.substr(0, slash + 1);
     }
 
-    void launch(const std::string& phoneIp, int height, int fps, int mbps, ULONGLONG now) {
+    void launch(const std::string& phoneIp, int height, int fps, int mbps, int monitor, ULONGLONG now) {
         nativeMode_ = (height == 0);
         if (encoderIndex_ >= encoderCount()) {
             encoderIndex_ = 0;
@@ -1665,7 +1772,13 @@ private:
         const int bufK = std::max(200, mbps * 1000 / fps * 2);
         const std::wstring ip(phoneIp.begin(), phoneIp.end());
         std::wstring cmd = L"\"" + ffmpeg + L"\" -hide_banner -loglevel warning -nostdin";
-        cmd += L" -f lavfi -i \"ddagrab=output_idx=0:framerate=" + std::to_wstring(fps) + L":draw_mouse=1";
+        int outputIndex = findDxgiOutputIndex(monitorRect(monitor));
+        if (outputIndex < 0) {
+            std::printf("[VIDEO] Could not match monitor #%d to a capture output; guessing output %d.\n", monitor, monitor);
+            outputIndex = monitor;
+        }
+        cmd += L" -f lavfi -i \"ddagrab=output_idx=" + std::to_wstring(outputIndex) + L":framerate=" +
+               std::to_wstring(fps) + L":draw_mouse=1";
         if (!(nativeMode_ && enc.zeroCopy)) {
             cmd += L",hwdownload,format=bgra";
         }
@@ -1725,7 +1838,9 @@ private:
         height_ = height;
         fps_ = fps;
         mbps_ = mbps;
-        std::printf("[VIDEO] Starting capture with %s...\n", enc.name);
+        monitor_ = monitor;
+        std::printf("[VIDEO] Starting capture of monitor #%d (DXGI output %d) with %s...\n", monitor,
+                    outputIndex, enc.name);
         std::fflush(stdout);
     }
 
@@ -1736,6 +1851,7 @@ private:
     int height_ = -1;
     int fps_ = 0;
     int mbps_ = 0;
+    int monitor_ = -1;
     ULONGLONG startedMs_ = 0;
     ULONGLONG retryNotBeforeMs_ = 0;
 };

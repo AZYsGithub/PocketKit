@@ -61,6 +61,8 @@ fun SettingsScreen(
     slideToKeys4k: Boolean,
     showLockHint: Boolean,
     showTouchDebug: Boolean,
+    showTouchIndicators: Boolean,
+    displayMonitor: Int,
     showQualityOnTouch: Boolean,
     displayQuality: DisplayQuality,
     trackpadSensitivity: Float,
@@ -86,6 +88,8 @@ fun SettingsScreen(
     onToggleSlideToKeys4k: (Boolean) -> Unit,
     onToggleShowLockHint: (Boolean) -> Unit,
     onToggleShowTouchDebug: (Boolean) -> Unit,
+    onToggleShowTouchIndicators: (Boolean) -> Unit,
+    onSelectDisplayMonitor: (Int) -> Unit,
     onToggleShowQualityOnTouch: (Boolean) -> Unit,
     onSelectDisplayPreset: (String) -> Unit,
     onSetDisplayCustom: (height: Int, fps: Int, mbps: Int) -> Unit,
@@ -764,6 +768,28 @@ fun SettingsScreen(
                 )
 
                 Text(
+                    text = "PC Monitor",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    (0..3).forEach { index ->
+                        FilterChip(
+                            selected = displayMonitor == index,
+                            onClick = { onSelectDisplayMonitor(index) },
+                            label = { Text(if (index == 0) "Primary" else "Monitor ${index + 1}") }
+                        )
+                    }
+                }
+                Text(
+                    text = "Which PC monitor the Touch page shows and controls. Monitors after the primary are ordered left to right. For a real extra screen, install a virtual display driver on the PC and set it to Extend (see the README); the bridge console lists the monitors it finds.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
                     text = "Display Quality",
                     style = MaterialTheme.typography.bodyLarge
                 )
@@ -862,6 +888,12 @@ fun SettingsScreen(
                     subtitle = "Off: quality can only be changed here in Settings.",
                     checked = showQualityOnTouch,
                     onCheckedChange = onToggleShowQualityOnTouch
+                )
+                SettingSwitchRow(
+                    title = "Show touch indicators",
+                    subtitle = "A dot under every finger on the Touch page. Off: nothing is drawn over the PC screen.",
+                    checked = showTouchIndicators,
+                    onCheckedChange = onToggleShowTouchIndicators
                 )
                 SettingSwitchRow(
                     title = "Show touch debug info",

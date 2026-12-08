@@ -337,6 +337,9 @@ object HidReportSender {
     //  - maxInputGap: longest silence between two consecutive touch moves (Android / panel side)
     //  - maxSend:     longest time one frame spent inside the network send (USB network side)
     //  - maxQueue:    most frames waiting for the send thread at once
+    /** Which PC monitor the touch pad maps to (0 = primary); sent with every touch frame. */
+    @Volatile var touchMonitor: Int = 0
+
     private val touchSeq = AtomicInteger(0)
     private val touchPending = AtomicInteger(0)
     @Volatile private var touchLastEnqueueNs = 0L
@@ -1023,7 +1026,8 @@ object HidReportSender {
             ((cx shr 8) and 0xFF).toByte(),
             (cy and 0xFF).toByte(),
             ((cy shr 8) and 0xFF).toByte(),
-            (touchSeq.getAndIncrement() and 0xFF).toByte()
+            (touchSeq.getAndIncrement() and 0xFF).toByte(),
+            touchMonitor.coerceIn(0, 7).toByte()
         )
 
         if (countGap) {

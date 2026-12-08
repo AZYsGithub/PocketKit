@@ -347,6 +347,18 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     )
     val showQualityOnTouch: StateFlow<Boolean> = _showQualityOnTouch.asStateFlow()
 
+    // Touch page: draw a dot under every finger
+    private val _showTouchIndicators = MutableStateFlow(
+        prefs.getBoolean("show_touch_indicators", true)
+    )
+    val showTouchIndicators: StateFlow<Boolean> = _showTouchIndicators.asStateFlow()
+
+    // Which PC monitor the Touch page shows and controls (0 = primary, 1.. = extended / virtual monitors)
+    private val _displayMonitor = MutableStateFlow(
+        prefs.getInt("display_monitor", 0).coerceIn(0, 7).also { HidReportSender.touchMonitor = it }
+    )
+    val displayMonitor: StateFlow<Int> = _displayMonitor.asStateFlow()
+
     // PC display stream quality (preset id, or "custom" with its own values)
     private val _displayQuality = MutableStateFlow(
         DisplayQuality(
@@ -1053,7 +1065,8 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
             (height and 0xFF).toByte(),
             ((height shr 8) and 0xFF).toByte(),
             fps.coerceIn(1, 255).toByte(),
-            mbps.coerceIn(1, 255).toByte()
+            mbps.coerceIn(1, 255).toByte(),
+            _displayMonitor.value.coerceIn(0, 7).toByte()
         )
         displayRequestExecutor.execute {
             try {
@@ -1080,6 +1093,18 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     fun setShowTouchDebug(enabled: Boolean) {
         _showTouchDebug.value = enabled
         prefs.edit().putBoolean("show_touch_debug", enabled).apply()
+    }
+
+    fun setShowTouchIndicators(enabled: Boolean) {
+        _showTouchIndicators.value = enabled
+        prefs.edit().putBoolean("show_touch_indicators", enabled).apply()
+    }
+
+    fun setDisplayMonitor(index: Int) {
+        val clamped = index.coerceIn(0, 7)
+        _displayMonitor.value = clamped
+        HidReportSender.touchMonitor = clamped
+        prefs.edit().putInt("display_monitor", clamped).apply()
     }
 
     fun setShowQualityOnTouch(enabled: Boolean) {

@@ -221,10 +221,13 @@ class UsbBridgeServer(
         sendFrame(TYPE_TABLET, report, 5)
     }
 
-    /** `[enable, heightLo, heightHi, fps, mbps]`: asks the bridge to stream (or stop streaming) the PC display. */
+    /**
+     * `[enable, heightLo, heightHi, fps, mbps, monitor]` (height 0 = native resolution; monitor 0 =
+     * primary, 1.. = the other PC monitors): asks the bridge to stream (or stop streaming) a PC display.
+     */
     fun sendDisplayRequest(report: ByteArray) {
         if (report.size < 5) return
-        sendFrame(TYPE_DISPLAY, report, 5)
+        sendFrame(TYPE_DISPLAY, report, minOf(report.size, 6))
     }
 
     /**
@@ -233,7 +236,8 @@ class UsbBridgeServer(
      */
     fun sendTouchReport(report: ByteArray) {
         if (report.size < 7) return
-        sendFrame(TYPE_TOUCH, report, 7)
+        // An optional 8th byte names the PC monitor the pad is mapped to (0 = primary).
+        sendFrame(TYPE_TOUCH, report, minOf(report.size, 8))
     }
 
     private fun sendFrame(type: Byte, payload: ByteArray, length: Int): Boolean {

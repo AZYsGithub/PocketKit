@@ -24,6 +24,10 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# PC Binaries
+/pc-xbox-bridge/*.dll
+/pc-xbox-bridge/*.exe
+
 # OS specific
 .DS_Store
 Thumbs.db

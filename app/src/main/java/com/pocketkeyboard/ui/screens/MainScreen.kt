@@ -127,6 +127,8 @@ fun MainScreen(
     val showTouchDebug by viewModel.showTouchDebug.collectAsState()
     val showQualityOnTouch by viewModel.showQualityOnTouch.collectAsState()
     val displayQuality by viewModel.displayQuality.collectAsState()
+    val showTouchIndicators by viewModel.showTouchIndicators.collectAsState()
+    val displayMonitor by viewModel.displayMonitor.collectAsState()
     val trackpadSensitivity by viewModel.trackpadSensitivity.collectAsState()
     val controllerStyle by viewModel.controllerStyle.collectAsState()
     val tabletInputMode by viewModel.tabletInputMode.collectAsState()
@@ -604,6 +606,7 @@ fun MainScreen(
                             quality = displayQuality,
                             showQualityControls = showQualityOnTouch,
                             showDebug = showTouchDebug,
+                            showTouchIndicators = showTouchIndicators,
                             isFocusLocked = isFocusLocked,
                             onEnterFocusLock = { viewModel.setFocusLocked(true) },
                             onSelectPreset = viewModel::setDisplayPreset,
@@ -621,6 +624,8 @@ fun MainScreen(
                             slideToKeys4k = slideToKeys4k,
                             showLockHint = showLockHint,
                             showTouchDebug = showTouchDebug,
+                            showTouchIndicators = showTouchIndicators,
+                            displayMonitor = displayMonitor,
                             showQualityOnTouch = showQualityOnTouch,
                             displayQuality = displayQuality,
                             trackpadSensitivity = trackpadSensitivity,
@@ -646,6 +651,8 @@ fun MainScreen(
                             onToggleSlideToKeys4k = viewModel::setSlideToKeys4k,
                             onToggleShowLockHint = viewModel::setShowLockHint,
                             onToggleShowTouchDebug = viewModel::setShowTouchDebug,
+                            onToggleShowTouchIndicators = viewModel::setShowTouchIndicators,
+                            onSelectDisplayMonitor = viewModel::setDisplayMonitor,
                             onToggleShowQualityOnTouch = viewModel::setShowQualityOnTouch,
                             onSelectDisplayPreset = viewModel::setDisplayPreset,
                             onSetDisplayCustom = viewModel::setDisplayCustom,
