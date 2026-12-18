@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
@@ -201,6 +202,77 @@ fun ControllerScreen(
     }
 }
 
+/**
+ * The virtual gamepad as a translucent overlay (Touch page). Only the controls themselves take
+ * touches; the empty space between them passes touches through to whatever is underneath, so the
+ * PC screen below still gets normal touch input there.
+ */
+@Composable
+fun GamepadOverlay(
+    alpha: Float,
+    enabled: Boolean,
+    controllerStyle: ControllerStyle,
+    onToggleControllerStyle: (ControllerStyle) -> Unit,
+    onButtonChange: (Int, Boolean) -> Unit,
+    onDpadChange: (Int) -> Unit,
+    onLeftStickChange: (Int, Int) -> Unit,
+    onRightStickChange: (Int, Int) -> Unit,
+    onTriggerChange: (Boolean, Int) -> Unit,
+    onResetGamepad: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isXbox = controllerStyle == ControllerStyle.XBOX
+    val accentColor = if (isXbox) XboxGreen else DualSenseBlue
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onResetGamepad()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer(alpha = alpha.coerceIn(0.1f, 1f))
+    ) {
+        if (maxHeight > maxWidth) {
+            PortraitGamepadLayout(
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                enabled = enabled,
+                controllerStyle = controllerStyle,
+                accentColor = accentColor,
+                isFullscreen = false,
+                onToggleFullscreen = {},
+                onToggleControllerStyle = onToggleControllerStyle,
+                onButtonChange = onButtonChange,
+                onDpadChange = onDpadChange,
+                onLeftStickChange = onLeftStickChange,
+                onRightStickChange = onRightStickChange,
+                onTriggerChange = onTriggerChange,
+                showFullscreenPill = false
+            )
+        } else {
+            LandscapeGamepadLayout(
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                enabled = enabled,
+                controllerStyle = controllerStyle,
+                accentColor = accentColor,
+                isFullscreen = false,
+                onToggleFullscreen = {},
+                onToggleControllerStyle = onToggleControllerStyle,
+                onButtonChange = onButtonChange,
+                onDpadChange = onDpadChange,
+                onLeftStickChange = onLeftStickChange,
+                onRightStickChange = onRightStickChange,
+                onTriggerChange = onTriggerChange,
+                showFullscreenPill = false
+            )
+        }
+    }
+}
+
 @Composable
 private fun LeftStickCluster(
     stickSize: Dp,
@@ -270,7 +342,8 @@ private fun LandscapeGamepadLayout(
     onDpadChange: (Int) -> Unit,
     onLeftStickChange: (Int, Int) -> Unit,
     onRightStickChange: (Int, Int) -> Unit,
-    onTriggerChange: (Boolean, Int) -> Unit
+    onTriggerChange: (Boolean, Int) -> Unit,
+    showFullscreenPill: Boolean = true
 ) {
     val isXbox = controllerStyle == ControllerStyle.XBOX
     val topRowHeight = (maxHeight * 0.21f).coerceIn(46.dp, 74.dp)
@@ -443,11 +516,13 @@ private fun LandscapeGamepadLayout(
                     onToggle = onToggleControllerStyle
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                FullscreenTogglePill(
-                    isFullscreen = isFullscreen,
-                    accentColor = accentColor,
-                    onToggle = onToggleFullscreen
-                )
+                if (showFullscreenPill) {
+                    FullscreenTogglePill(
+                        isFullscreen = isFullscreen,
+                        accentColor = accentColor,
+                        onToggle = onToggleFullscreen
+                    )
+                }
             }
 
             // Right cluster: Right Stick / R3 (RS) + Face Buttons
@@ -498,7 +573,8 @@ private fun PortraitGamepadLayout(
     onDpadChange: (Int) -> Unit,
     onLeftStickChange: (Int, Int) -> Unit,
     onRightStickChange: (Int, Int) -> Unit,
-    onTriggerChange: (Boolean, Int) -> Unit
+    onTriggerChange: (Boolean, Int) -> Unit,
+    showFullscreenPill: Boolean = true
 ) {
     val isXbox = controllerStyle == ControllerStyle.XBOX
     val dpadSize = minOf(maxWidth * 0.34f, maxHeight * 0.28f).coerceIn(96.dp, 136.dp)
@@ -658,11 +734,13 @@ private fun PortraitGamepadLayout(
                     accentColor = accentColor,
                     onToggle = onToggleControllerStyle
                 )
-                FullscreenTogglePill(
-                    isFullscreen = isFullscreen,
-                    accentColor = accentColor,
-                    onToggle = onToggleFullscreen
-                )
+                if (showFullscreenPill) {
+                    FullscreenTogglePill(
+                        isFullscreen = isFullscreen,
+                        accentColor = accentColor,
+                        onToggle = onToggleFullscreen
+                    )
+                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

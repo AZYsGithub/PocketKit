@@ -55,6 +55,8 @@ class UsbBridgeServer(
         const val TYPE_TABLET: Byte = 0x06
         const val TYPE_TOUCH: Byte = 0x07
         const val TYPE_DISPLAY: Byte = 0x08
+        const val TYPE_AUDIO: Byte = 0x09
+        const val TYPE_CAMERA: Byte = 0x0A
 
         private const val UDP_TIMEOUT_MS = 2500L
         private val PONG_FRAME = byteArrayOf(HEADER_0, HEADER_1, TYPE_PONG, 0x00, TYPE_PONG)
@@ -228,6 +230,18 @@ class UsbBridgeServer(
     fun sendDisplayRequest(report: ByteArray) {
         if (report.size < 5) return
         sendFrame(TYPE_DISPLAY, report, minOf(report.size, 6))
+    }
+
+    /** `[enable]`: asks the bridge to connect to the phone microphone stream and play it into a virtual audio cable. */
+    fun sendAudioRequest(report: ByteArray) {
+        if (report.isEmpty()) return
+        sendFrame(TYPE_AUDIO, report, 1)
+    }
+
+    /** `[enable, rotation 0..3, mirror]`: asks the bridge to open a viewer window for the phone camera stream. */
+    fun sendCameraRequest(report: ByteArray) {
+        if (report.isEmpty()) return
+        sendFrame(TYPE_CAMERA, report, minOf(report.size, 3))
     }
 
     /**

@@ -13,6 +13,7 @@
 #include <iphlpapi.h>
 #include <setupapi.h>
 #include <timeapi.h>
+#include <mmsystem.h>
 #include <winioctl.h>
 #include <dxgi.h>
 
@@ -31,6 +32,7 @@ extern "C" {
 #include <cstring>
 #include <cwctype>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Official Nefarius ViGEmBus device interface GUID:
@@ -1424,6 +1426,30 @@ struct DisplayRequest {
 };
 static DisplayRequest g_displayRequest;
 
+// Phone -> PC: [enable]; resent about once a second while the Mic page streams the phone's
+// microphone (no request for 4 s stops playback).
+static constexpr BYTE V2_TYPE_AUDIO = 0x09;
+static constexpr int PHONE_AUDIO_PORT = 27191;
+
+struct AudioRequest {
+    std::atomic<bool> enabled{false};
+    std::atomic<ULONGLONG> lastMs{0};
+};
+static AudioRequest g_audioRequest;
+
+// Phone -> PC: [enable, rotation 0..3 (quarter turns clockwise), mirror]; resent about once a
+// second while the Camera & Mic page streams the phone camera (no request for 4 s closes the viewer).
+static constexpr BYTE V2_TYPE_CAMERA = 0x0A;
+static constexpr int PHONE_CAMERA_PORT = 27192;
+
+struct CameraRequest {
+    std::atomic<bool> enabled{false};
+    std::atomic<int> rotation{0};
+    std::atomic<bool> mirror{false};
+    std::atomic<ULONGLONG> lastMs{0};
+};
+static CameraRequest g_cameraRequest;
+
 static void dispatchV2Payload(
     BYTE type,
     const BYTE* payload,
@@ -1472,6 +1498,22 @@ static void dispatchV2Payload(
                 g_displayRequest.monitor.store(len >= 6 ? static_cast<int>(payload[5]) : 0);
                 g_displayRequest.lastMs.store(GetTickCount64());
                 g_displayRequest.enabled.store(payload[0] != 0);
+            }
+            break;
+
+        case V2_TYPE_AUDIO:
+            if (len >= 1) {
+                g_audioRequest.lastMs.store(GetTickCount64());
+                g_audioRequest.enabled.store(payload[0] != 0);
+            }
+            break;
+
+        case V2_TYPE_CAMERA:
+            if (len >= 1) {
+                g_cameraRequest.rotation.store(len >= 2 ? static_cast<int>(payload[1]) : 0);
+                g_cameraRequest.mirror.store(len >= 3 && payload[2] != 0);
+                g_cameraRequest.lastMs.store(GetTickCount64());
+                g_cameraRequest.enabled.store(payload[0] != 0);
             }
             break;
 
@@ -1856,6 +1898,366 @@ private:
     ULONGLONG retryNotBeforeMs_ = 0;
 };
 
+// ---------------------------------------------------------------------------------------------
+// Phone microphone -> PC. The phone listens on TCP 27191 and sends raw 16-bit PCM; this plays it
+// into a *virtual audio cable* playback device (VB-CABLE "CABLE Input" and similar), which Windows
+// apps then see as a microphone ("CABLE Output"). It never plays to your speakers: if no virtual
+// cable is installed it only prints a hint. Set POCKETKIT_AUDIO_DEVICE to force a device name.
+// ---------------------------------------------------------------------------------------------
+class MicPlayer {
+public:
+    ~MicPlayer() { stop(); }
+
+    void tick(const std::string& phoneIp) {
+        const ULONGLONG now = GetTickCount64();
+        const bool want = g_audioRequest.enabled.load() &&
+                          (now - g_audioRequest.lastMs.load()) < 4000 && !phoneIp.empty();
+        if (want && !running_) {
+            stopFlag_ = false;
+            running_ = true;
+            const std::string ip = phoneIp;
+            worker_ = std::thread([this, ip]() { run(ip); });
+            std::printf("[MIC] Receiving the phone microphone from %s...\n", phoneIp.c_str());
+            std::fflush(stdout);
+        } else if (!want && running_) {
+            stop();
+            std::printf("[MIC] Phone microphone stopped.\n");
+            std::fflush(stdout);
+        }
+    }
+
+    void stop() {
+        stopFlag_ = true;
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+        running_ = false;
+    }
+
+private:
+    static std::wstring lower(std::wstring v) {
+        for (auto& c : v) {
+            c = static_cast<wchar_t>(std::towlower(c));
+        }
+        return v;
+    }
+
+    // Picks the waveOut device of a virtual audio cable. Returns -1 when none is installed.
+    static int findCableDevice(std::wstring& nameOut) {
+        const UINT count = waveOutGetNumDevs();
+        std::vector<std::wstring> names;
+        for (UINT i = 0; i < count; ++i) {
+            WAVEOUTCAPSW caps{};
+            if (waveOutGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
+                names.push_back(lower(caps.szPname));
+            } else {
+                names.push_back(L"");
+            }
+        }
+
+        std::vector<std::wstring> wanted;
+        wchar_t env[256]{};
+        if (GetEnvironmentVariableW(L"POCKETKIT_AUDIO_DEVICE", env, 256) > 0) {
+            wanted.push_back(lower(env));
+        }
+        wanted.push_back(L"cable input");
+        wanted.push_back(L"vb-audio");
+        wanted.push_back(L"virtual cable");
+        wanted.push_back(L"virtual audio");
+        wanted.push_back(L"virtual");
+
+        for (const auto& needle : wanted) {
+            for (UINT i = 0; i < count; ++i) {
+                if (names[i].find(needle) != std::wstring::npos) {
+                    WAVEOUTCAPSW caps{};
+                    waveOutGetDevCapsW(i, &caps, sizeof(caps));
+                    nameOut = caps.szPname;
+                    return static_cast<int>(i);
+                }
+            }
+        }
+        return -1;
+    }
+
+    static SOCKET connectWithTimeout(const std::string& ip, int port, int timeoutMs) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) {
+            return INVALID_SOCKET;
+        }
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<u_short>(port));
+        if (inet_pton(AF_INET, ip.c_str(), &addr.sin_addr) != 1) {
+            closesocket(s);
+            return INVALID_SOCKET;
+        }
+        u_long nonBlocking = 1;
+        ioctlsocket(s, FIONBIO, &nonBlocking);
+        connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        fd_set writeSet;
+        FD_ZERO(&writeSet);
+        FD_SET(s, &writeSet);
+        timeval tv{ timeoutMs / 1000, (timeoutMs % 1000) * 1000 };
+        if (select(0, nullptr, &writeSet, nullptr, &tv) <= 0 || !FD_ISSET(s, &writeSet)) {
+            closesocket(s);
+            return INVALID_SOCKET;
+        }
+        int err = 0;
+        int errLen = sizeof(err);
+        getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &errLen);
+        if (err != 0) {
+            closesocket(s);
+            return INVALID_SOCKET;
+        }
+        nonBlocking = 0;
+        ioctlsocket(s, FIONBIO, &nonBlocking);
+        DWORD recvTimeoutMs = 200;  // lets the loop notice stopFlag_
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&recvTimeoutMs), sizeof(recvTimeoutMs));
+        return s;
+    }
+
+    // Reads exactly n bytes, returning false on disconnect / stop.
+    bool readExact(SOCKET s, char* dst, int n) {
+        int got = 0;
+        while (got < n) {
+            if (stopFlag_) {
+                return false;
+            }
+            const int r = recv(s, dst + got, n - got, 0);
+            if (r > 0) {
+                got += r;
+            } else if (r == 0) {
+                return false;
+            } else if (WSAGetLastError() != WSAETIMEDOUT) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void run(std::string ip) {
+        bool hintPrinted = false;
+        while (!stopFlag_) {
+            SOCKET s = connectWithTimeout(ip, PHONE_AUDIO_PORT, 500);
+            if (s == INVALID_SOCKET) {
+                Sleep(500);
+                continue;
+            }
+
+            char header[10]{};
+            bool ok = readExact(s, header, sizeof(header)) && std::memcmp(header, "PKAU", 4) == 0;
+            if (ok) {
+                uint32_t rate = 0;
+                std::memcpy(&rate, header + 4, 4);
+                const int channels = std::max(1, static_cast<int>(static_cast<unsigned char>(header[8])));
+                std::wstring deviceName;
+                const int device = findCableDevice(deviceName);
+                if (device < 0) {
+                    if (!hintPrinted) {
+                        std::printf("[MIC] No virtual audio cable found. Install VB-CABLE (or another virtual cable); "
+                                    "the phone mic is then played into \"CABLE Input\" and apps use \"CABLE Output\" as the microphone.\n");
+                        std::fflush(stdout);
+                        hintPrinted = true;
+                    }
+                } else {
+                    std::printf("[MIC] Playing into: %ls (%u Hz, %d ch)\n", deviceName.c_str(),
+                                static_cast<unsigned>(rate), channels);
+                    std::fflush(stdout);
+                    playStream(s, device, rate, channels);
+                }
+            }
+            closesocket(s);
+            if (!stopFlag_) {
+                Sleep(500);
+            }
+        }
+    }
+
+    void playStream(SOCKET s, int device, uint32_t rate, int channels) {
+        WAVEFORMATEX fmt{};
+        fmt.wFormatTag = WAVE_FORMAT_PCM;
+        fmt.nChannels = static_cast<WORD>(channels);
+        fmt.nSamplesPerSec = rate;
+        fmt.wBitsPerSample = 16;
+        fmt.nBlockAlign = static_cast<WORD>(channels * 2);
+        fmt.nAvgBytesPerSec = rate * fmt.nBlockAlign;
+
+        HWAVEOUT hwo = nullptr;
+        if (waveOutOpen(&hwo, static_cast<UINT>(device), &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+            std::printf("[MIC] Could not open the audio device.\n");
+            std::fflush(stdout);
+            return;
+        }
+
+        constexpr int kBuffers = 8;  // 8 x 10 ms: the playback queue never holds more than ~80 ms
+        const int bufBytes = static_cast<int>(rate / 100) * fmt.nBlockAlign;
+        std::vector<std::vector<char>> data(kBuffers, std::vector<char>(static_cast<size_t>(bufBytes)));
+        WAVEHDR hdr[kBuffers]{};
+        for (int i = 0; i < kBuffers; ++i) {
+            hdr[i].lpData = data[static_cast<size_t>(i)].data();
+            hdr[i].dwBufferLength = static_cast<DWORD>(bufBytes);
+            waveOutPrepareHeader(hwo, &hdr[i], sizeof(WAVEHDR));
+            hdr[i].dwFlags |= WHDR_DONE;  // free
+        }
+
+        std::vector<char> pending;
+        char tmp[4096];
+        while (!stopFlag_) {
+            const int r = recv(s, tmp, sizeof(tmp), 0);
+            if (r == 0) {
+                break;
+            }
+            if (r < 0) {
+                if (WSAGetLastError() == WSAETIMEDOUT) {
+                    continue;
+                }
+                break;
+            }
+            pending.insert(pending.end(), tmp, tmp + r);
+            while (static_cast<int>(pending.size()) >= bufBytes) {
+                int slot = -1;
+                for (int i = 0; i < kBuffers; ++i) {
+                    if (hdr[i].dwFlags & WHDR_DONE) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot >= 0) {
+                    std::memcpy(hdr[slot].lpData, pending.data(), static_cast<size_t>(bufBytes));
+                    hdr[slot].dwFlags &= ~static_cast<DWORD>(WHDR_DONE);
+                    waveOutWrite(hwo, &hdr[slot], sizeof(WAVEHDR));
+                }  // else: the queue is full, drop this 10 ms instead of building up delay
+                pending.erase(pending.begin(), pending.begin() + bufBytes);
+            }
+        }
+
+        waveOutReset(hwo);
+        for (int i = 0; i < kBuffers; ++i) {
+            waveOutUnprepareHeader(hwo, &hdr[i], sizeof(WAVEHDR));
+        }
+        waveOutClose(hwo);
+    }
+
+    std::thread worker_;
+    std::atomic<bool> stopFlag_{false};
+    bool running_ = false;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Phone camera -> PC. The phone listens on TCP 27192 and sends the camera as raw H.264; this opens
+// ffplay (next to the bridge or on PATH) in a small window that shows it. Windows apps cannot use
+// a plain window as a webcam, so for Zoom / Discord / OBS add that window to OBS as a Window
+// Capture and start OBS's Virtual Camera.
+// ---------------------------------------------------------------------------------------------
+static std::wstring bridgeExeDirectory() {
+    wchar_t path[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring dir(path, n);
+    const size_t slash = dir.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"" : dir.substr(0, slash + 1);
+}
+
+class CameraViewer {
+public:
+    ~CameraViewer() { stop(); }
+
+    void tick(const std::string& phoneIp) {
+        const ULONGLONG now = GetTickCount64();
+        const bool want = g_cameraRequest.enabled.load() &&
+                          (now - g_cameraRequest.lastMs.load()) < 4000 && !phoneIp.empty();
+        const int rotation = std::clamp(g_cameraRequest.rotation.load(), 0, 3);
+        const bool mirror = g_cameraRequest.mirror.load();
+
+        if (!want) {
+            if (process_ != nullptr) {
+                stop();
+                std::printf("[CAMERA] Phone camera viewer closed.\n");
+                std::fflush(stdout);
+            }
+            retryNotBeforeMs_ = 0;
+            return;
+        }
+
+        if (process_ != nullptr) {
+            if (rotation != rotation_ || mirror != mirror_) {
+                stop();  // orientation changed: reopen below
+            } else if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
+                return;
+            } else {
+                // Closed by the user, or the phone was not streaming yet: try again shortly.
+                stop();
+                retryNotBeforeMs_ = now + 1500;
+                return;
+            }
+        }
+        if (now < retryNotBeforeMs_) {
+            return;
+        }
+        launch(phoneIp, rotation, mirror, now);
+    }
+
+    void stop() {
+        if (process_ != nullptr) {
+            TerminateProcess(process_, 0);
+            WaitForSingleObject(process_, 500);
+            CloseHandle(process_);
+            process_ = nullptr;
+        }
+    }
+
+private:
+    void launch(const std::string& phoneIp, int rotation, bool mirror, ULONGLONG now) {
+        const std::wstring dir = bridgeExeDirectory();
+        std::wstring ffplay = dir + L"ffplay.exe";
+        if (GetFileAttributesW(ffplay.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            ffplay = L"ffplay.exe";  // fall back to PATH
+        }
+
+        std::wstring filters;
+        switch (rotation) {
+            case 1: filters = L"transpose=1"; break;
+            case 2: filters = L"hflip,vflip"; break;
+            case 3: filters = L"transpose=2"; break;
+            default: break;
+        }
+        if (mirror) {
+            filters += filters.empty() ? L"hflip" : L",hflip";
+        }
+
+        const std::wstring ip(phoneIp.begin(), phoneIp.end());
+        std::wstring cmd = L"\"" + ffplay + L"\" -hide_banner -loglevel warning -window_title \"PocketKit Camera\"";
+        cmd += L" -fflags nobuffer -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -f h264";
+        if (!filters.empty()) {
+            cmd += L" -vf \"" + filters + L"\"";
+        }
+        cmd += L" tcp://" + ip + L":" + std::to_wstring(PHONE_CAMERA_PORT);
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+        mutableCmd.push_back(L'\0');
+        if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            std::printf("[CAMERA] Could not start ffplay (Win32 error %lu). Put ffplay.exe next to the bridge.\n",
+                        GetLastError());
+            std::fflush(stdout);
+            retryNotBeforeMs_ = now + 5000;
+            return;
+        }
+        CloseHandle(pi.hThread);
+        process_ = pi.hProcess;
+        rotation_ = rotation;
+        mirror_ = mirror;
+        std::printf("[CAMERA] Opening the phone camera window...\n");
+        std::fflush(stdout);
+    }
+
+    HANDLE process_ = nullptr;
+    int rotation_ = -1;
+    bool mirror_ = false;
+    ULONGLONG retryNotBeforeMs_ = 0;
+};
+
 static void runUdpBridgeSession(
     SOCKET sock,
     const std::string& peerIp,
@@ -1886,6 +2288,8 @@ static void runUdpBridgeSession(
     HostInputInjector injector;
     GamepadCoalescer coalescer;
     VideoStreamer video;
+    MicPlayer mic;
+    CameraViewer camera;
 
     ULONGLONG lastActivityMs = GetTickCount64();
     ULONGLONG lastPingMs = lastActivityMs;
@@ -1965,6 +2369,8 @@ static void runUdpBridgeSession(
         coalescer.flush(vigem);
         injector.pumpTouch();
         video.tick(peerIp);
+        mic.tick(peerIp);
+        camera.tick(peerIp);
 
         if (GetTickCount64() - lastActivityMs > 2500) {
             disconnectReason = "keepalive timeout";

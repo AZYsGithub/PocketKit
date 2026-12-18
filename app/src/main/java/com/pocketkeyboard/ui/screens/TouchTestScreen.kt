@@ -49,6 +49,7 @@ import com.pocketkeyboard.hid.HidReportSender
 import com.pocketkeyboard.video.DisplayPresets
 import com.pocketkeyboard.video.DisplayQuality
 import com.pocketkeyboard.video.VideoReceiver
+import com.pocketkeyboard.viewmodel.ControllerStyle
 import com.pocketkeyboard.viewmodel.TransportMode
 import kotlinx.coroutines.delay
 
@@ -73,6 +74,17 @@ fun TouchTestScreen(
     showTouchIndicators: Boolean,
     isFocusLocked: Boolean,
     onEnterFocusLock: () -> Unit,
+    showGamepadOverlay: Boolean,
+    overlayAlpha: Float,
+    gamepadAvailable: Boolean,
+    controllerStyle: ControllerStyle,
+    onToggleControllerStyle: (ControllerStyle) -> Unit,
+    onGamepadButton: (Int, Boolean) -> Unit,
+    onGamepadDpad: (Int) -> Unit,
+    onGamepadLeftStick: (Int, Int) -> Unit,
+    onGamepadRightStick: (Int, Int) -> Unit,
+    onGamepadTrigger: (Boolean, Int) -> Unit,
+    onResetGamepad: () -> Unit,
     onSelectPreset: (String) -> Unit,
     onTouch: (id: Int, state: Int, x: Int, y: Int) -> Unit,
     onDisplayRequest: (enable: Boolean, height: Int, fps: Int, mbps: Int) -> Unit,
@@ -301,62 +313,6 @@ fun TouchTestScreen(
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                         }
                     )
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            val slots = HashMap<PointerId, Int>()
-                            val lastX = IntArray(TOUCH_MAX_CONTACTS)
-                            val lastY = IntArray(TOUCH_MAX_CONTACTS)
-
-                            fun send(slot: Int, state: Int, pos: Offset?) {
-                                if (pos != null) {
-                                    val w = size.width.coerceAtLeast(1).toFloat()
-                                    val h = size.height.coerceAtLeast(1).toFloat()
-                                    lastX[slot] = ((pos.x / w).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
-                                    lastY[slot] = ((pos.y / h).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
-                                }
-                                if (currentReady) {
-                                    currentOnTouch(slot, state, lastX[slot], lastY[slot])
-                                    eventCounter[0]++
-                                }
-                            }
-
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    for (change in event.changes) {
-                                        val id = change.id
-                                        val slot = slots[id]
-                                        if (change.pressed) {
-                                            if (slot == null) {
-                                                if (change.previousPressed) continue
-                                                val free = (0 until TOUCH_MAX_CONTACTS)
-                                                    .firstOrNull { it !in slots.values } ?: continue
-                                                slots[id] = free
-                                                contacts[free] = change.position
-                                                send(free, 1, change.position)
-                                            } else if (change.position != change.previousPosition) {
-                                                contacts[slot] = change.position
-                                                send(slot, 2, change.position)
-                                            }
-                                            change.consume()
-                                        } else if (slot != null) {
-                                            slots.remove(id)
-                                            contacts.remove(slot)
-                                            send(slot, 0, change.position)
-                                            change.consume()
-                                        }
-                                    }
-                                }
-                            } finally {
-                                // Never leave a finger stuck down on the PC if the page is left mid-touch.
-                                for (slot in slots.values) {
-                                    send(slot, 3, null)
-                                }
-                                slots.clear()
-                                contacts.clear()
-                            }
-                        }
-                    }
             ) {
                 if (showDisplay) {
                     AndroidView(
@@ -376,6 +332,82 @@ fun TouchTestScreen(
                             }
                         },
                         modifier = Modifier.fillMaxSize()
+                    )
+                }
+                // Touch layer: sits under the gamepad overlay, so a finger that lands on an overlay
+                // control belongs to the gamepad and any other finger becomes a PC touch.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                val slots = HashMap<PointerId, Int>()
+                                val lastX = IntArray(TOUCH_MAX_CONTACTS)
+                                val lastY = IntArray(TOUCH_MAX_CONTACTS)
+
+                                fun send(slot: Int, state: Int, pos: Offset?) {
+                                    if (pos != null) {
+                                        val w = size.width.coerceAtLeast(1).toFloat()
+                                        val h = size.height.coerceAtLeast(1).toFloat()
+                                        lastX[slot] = ((pos.x / w).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
+                                        lastY[slot] = ((pos.y / h).coerceIn(0f, 1f) * TOUCH_MAX_COORD).toInt()
+                                    }
+                                    if (currentReady) {
+                                        currentOnTouch(slot, state, lastX[slot], lastY[slot])
+                                        eventCounter[0]++
+                                    }
+                                }
+
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        for (change in event.changes) {
+                                            val id = change.id
+                                            val slot = slots[id]
+                                            if (change.pressed) {
+                                                if (slot == null) {
+                                                    if (change.previousPressed) continue
+                                                    val free = (0 until TOUCH_MAX_CONTACTS)
+                                                        .firstOrNull { it !in slots.values } ?: continue
+                                                    slots[id] = free
+                                                    contacts[free] = change.position
+                                                    send(free, 1, change.position)
+                                                } else if (change.position != change.previousPosition) {
+                                                    contacts[slot] = change.position
+                                                    send(slot, 2, change.position)
+                                                }
+                                                change.consume()
+                                            } else if (slot != null) {
+                                                slots.remove(id)
+                                                contacts.remove(slot)
+                                                send(slot, 0, change.position)
+                                                change.consume()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    // Never leave a finger stuck down on the PC if the page is left mid-touch.
+                                    for (slot in slots.values) {
+                                        send(slot, 3, null)
+                                    }
+                                    slots.clear()
+                                    contacts.clear()
+                                }
+                            }
+                        }
+                )
+                if (showGamepadOverlay) {
+                    GamepadOverlay(
+                        alpha = overlayAlpha,
+                        enabled = gamepadAvailable,
+                        controllerStyle = controllerStyle,
+                        onToggleControllerStyle = onToggleControllerStyle,
+                        onButtonChange = onGamepadButton,
+                        onDpadChange = onGamepadDpad,
+                        onLeftStickChange = onGamepadLeftStick,
+                        onRightStickChange = onGamepadRightStick,
+                        onTriggerChange = onGamepadTrigger,
+                        onResetGamepad = onResetGamepad
                     )
                 }
                 if (showTouchIndicators) {

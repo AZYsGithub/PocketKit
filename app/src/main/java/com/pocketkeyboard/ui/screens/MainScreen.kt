@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.TouchApp
@@ -85,6 +86,7 @@ enum class AppPage(val title: String) {
     FOUR_KEY("4K"),
     CONTROLLER("Gamepad"),
     TOUCH("Touch"),
+    MEDIA("Cam & Mic"),
     SETTINGS("Settings")
 }
 
@@ -129,6 +131,8 @@ fun MainScreen(
     val displayQuality by viewModel.displayQuality.collectAsState()
     val showTouchIndicators by viewModel.showTouchIndicators.collectAsState()
     val displayMonitor by viewModel.displayMonitor.collectAsState()
+    val showGamepadOverlay by viewModel.showGamepadOverlay.collectAsState()
+    val gamepadOverlayAlpha by viewModel.gamepadOverlayAlpha.collectAsState()
     val trackpadSensitivity by viewModel.trackpadSensitivity.collectAsState()
     val controllerStyle by viewModel.controllerStyle.collectAsState()
     val tabletInputMode by viewModel.tabletInputMode.collectAsState()
@@ -327,6 +331,7 @@ fun MainScreen(
                                     AppPage.FOUR_KEY -> Icons.Filled.ViewColumn
                                     AppPage.CONTROLLER -> Icons.Filled.SportsEsports
                                     AppPage.TOUCH -> Icons.Filled.PanTool
+                                    AppPage.MEDIA -> Icons.Filled.Videocam
                                     AppPage.SETTINGS -> Icons.Filled.Settings
                                 }
                                 Tab(
@@ -609,9 +614,29 @@ fun MainScreen(
                             showTouchIndicators = showTouchIndicators,
                             isFocusLocked = isFocusLocked,
                             onEnterFocusLock = { viewModel.setFocusLocked(true) },
+                            showGamepadOverlay = showGamepadOverlay,
+                            overlayAlpha = gamepadOverlayAlpha,
+                            gamepadAvailable = gamepadAvailable,
+                            controllerStyle = controllerStyle,
+                            onToggleControllerStyle = viewModel::setControllerStyle,
+                            onGamepadButton = viewModel::setGamepadButton,
+                            onGamepadDpad = viewModel::setGamepadDpad,
+                            onGamepadLeftStick = viewModel::setGamepadLeftStick,
+                            onGamepadRightStick = viewModel::setGamepadRightStick,
+                            onGamepadTrigger = viewModel::setGamepadTrigger,
+                            onResetGamepad = viewModel::resetGamepadState,
                             onSelectPreset = viewModel::setDisplayPreset,
                             onTouch = viewModel::onTouchContact,
                             onDisplayRequest = viewModel::sendDisplayRequest,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    AppPage.MEDIA -> {
+                        MediaScreen(
+                            ready = hidArmed && transportMode == TransportMode.USB_BRIDGE,
+                            onAudioRequest = viewModel::sendAudioRequest,
+                            onCameraRequest = viewModel::sendCameraRequest,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -626,6 +651,8 @@ fun MainScreen(
                             showTouchDebug = showTouchDebug,
                             showTouchIndicators = showTouchIndicators,
                             displayMonitor = displayMonitor,
+                            showGamepadOverlay = showGamepadOverlay,
+                            gamepadOverlayAlpha = gamepadOverlayAlpha,
                             showQualityOnTouch = showQualityOnTouch,
                             displayQuality = displayQuality,
                             trackpadSensitivity = trackpadSensitivity,
@@ -653,6 +680,8 @@ fun MainScreen(
                             onToggleShowTouchDebug = viewModel::setShowTouchDebug,
                             onToggleShowTouchIndicators = viewModel::setShowTouchIndicators,
                             onSelectDisplayMonitor = viewModel::setDisplayMonitor,
+                            onToggleShowGamepadOverlay = viewModel::setShowGamepadOverlay,
+                            onSetGamepadOverlayAlpha = viewModel::setGamepadOverlayAlpha,
                             onToggleShowQualityOnTouch = viewModel::setShowQualityOnTouch,
                             onSelectDisplayPreset = viewModel::setDisplayPreset,
                             onSetDisplayCustom = viewModel::setDisplayCustom,

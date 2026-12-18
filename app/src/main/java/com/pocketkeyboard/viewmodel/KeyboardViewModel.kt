@@ -359,6 +359,17 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     )
     val displayMonitor: StateFlow<Int> = _displayMonitor.asStateFlow()
 
+    // Touch page: translucent virtual gamepad drawn over the PC screen
+    private val _showGamepadOverlay = MutableStateFlow(
+        prefs.getBoolean("show_gamepad_overlay", false)
+    )
+    val showGamepadOverlay: StateFlow<Boolean> = _showGamepadOverlay.asStateFlow()
+
+    private val _gamepadOverlayAlpha = MutableStateFlow(
+        prefs.getFloat("gamepad_overlay_alpha", 0.5f).coerceIn(0.15f, 1f)
+    )
+    val gamepadOverlayAlpha: StateFlow<Float> = _gamepadOverlayAlpha.asStateFlow()
+
     // PC display stream quality (preset id, or "custom" with its own values)
     private val _displayQuality = MutableStateFlow(
         DisplayQuality(
@@ -1075,6 +1086,30 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Asks the PC bridge to play (or stop playing) the phone microphone into a virtual audio cable. */
+    fun sendAudioRequest(enable: Boolean) {
+        val payload = byteArrayOf(if (enable) 1 else 0)
+        displayRequestExecutor.execute {
+            try {
+                usbBridgeServer.sendAudioRequest(payload)
+            } catch (_: Exception) { }
+        }
+    }
+
+    /** Asks the PC bridge to open (or close) the phone camera viewer window. */
+    fun sendCameraRequest(enable: Boolean, rotation: Int, mirror: Boolean) {
+        val payload = byteArrayOf(
+            if (enable) 1 else 0,
+            rotation.coerceIn(0, 3).toByte(),
+            if (mirror) 1 else 0
+        )
+        displayRequestExecutor.execute {
+            try {
+                usbBridgeServer.sendCameraRequest(payload)
+            } catch (_: Exception) { }
+        }
+    }
+
     fun setSlideToKeys(enabled: Boolean) {
         _slideToKeys.value = enabled
         prefs.edit().putBoolean("slide_to_keys", enabled).apply()
@@ -1105,6 +1140,17 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
         _displayMonitor.value = clamped
         HidReportSender.touchMonitor = clamped
         prefs.edit().putInt("display_monitor", clamped).apply()
+    }
+
+    fun setShowGamepadOverlay(enabled: Boolean) {
+        _showGamepadOverlay.value = enabled
+        prefs.edit().putBoolean("show_gamepad_overlay", enabled).apply()
+    }
+
+    fun setGamepadOverlayAlpha(alpha: Float) {
+        val clamped = alpha.coerceIn(0.15f, 1f)
+        _gamepadOverlayAlpha.value = clamped
+        prefs.edit().putFloat("gamepad_overlay_alpha", clamped).apply()
     }
 
     fun setShowQualityOnTouch(enabled: Boolean) {

@@ -63,6 +63,8 @@ fun SettingsScreen(
     showTouchDebug: Boolean,
     showTouchIndicators: Boolean,
     displayMonitor: Int,
+    showGamepadOverlay: Boolean,
+    gamepadOverlayAlpha: Float,
     showQualityOnTouch: Boolean,
     displayQuality: DisplayQuality,
     trackpadSensitivity: Float,
@@ -90,6 +92,8 @@ fun SettingsScreen(
     onToggleShowTouchDebug: (Boolean) -> Unit,
     onToggleShowTouchIndicators: (Boolean) -> Unit,
     onSelectDisplayMonitor: (Int) -> Unit,
+    onToggleShowGamepadOverlay: (Boolean) -> Unit,
+    onSetGamepadOverlayAlpha: (Float) -> Unit,
     onToggleShowQualityOnTouch: (Boolean) -> Unit,
     onSelectDisplayPreset: (String) -> Unit,
     onSetDisplayCustom: (height: Int, fps: Int, mbps: Int) -> Unit,
@@ -889,6 +893,34 @@ fun SettingsScreen(
                     checked = showQualityOnTouch,
                     onCheckedChange = onToggleShowQualityOnTouch
                 )
+                SettingSwitchRow(
+                    title = "Gamepad overlay on the Touch page",
+                    subtitle = "Draws the virtual gamepad over the PC screen. Only the buttons and sticks take touches; every other touch still goes to the PC. Needs the virtual Xbox controller (ViGEmBus) running in the bridge.",
+                    checked = showGamepadOverlay,
+                    onCheckedChange = onToggleShowGamepadOverlay
+                )
+                if (showGamepadOverlay) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Overlay opacity",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = "${(gamepadOverlayAlpha * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = gamepadOverlayAlpha,
+                        onValueChange = onSetGamepadOverlayAlpha,
+                        valueRange = 0.15f..1f
+                    )
+                }
                 SettingSwitchRow(
                     title = "Show touch indicators",
                     subtitle = "A dot under every finger on the Touch page. Off: nothing is drawn over the PC screen.",
