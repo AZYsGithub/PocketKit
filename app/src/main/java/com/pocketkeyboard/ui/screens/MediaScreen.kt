@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.pocketkeyboard.media.CameraStreamer
+import com.pocketkeyboard.media.MediaForegroundService
 import com.pocketkeyboard.media.MicStreamer
 import kotlinx.coroutines.delay
 
@@ -65,7 +67,7 @@ private val ROTATION_LABELS = listOf("0°", "90°", "180°", "270°")
 fun MediaScreen(
     ready: Boolean,
     onAudioRequest: (enable: Boolean) -> Unit,
-    onCameraRequest: (enable: Boolean, rotation: Int, mirror: Boolean) -> Unit,
+    onCameraRequest: (enable: Boolean, rotation: Int, mirror: Boolean, fps: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -130,17 +132,32 @@ fun MediaScreen(
             }
         }
     }
-    LaunchedEffect(camOn && ready, rotation, mirror) {
+    LaunchedEffect(camOn && ready, rotation, mirror, presetIndex) {
         if (camOn && ready) {
+            val fps = CAMERA_PRESETS[presetIndex].fps
             try {
                 while (true) {
-                    currentOnCamera(true, rotation, mirror)
+                    currentOnCamera(true, rotation, mirror, fps)
                     delay(1000)
                 }
             } finally {
-                currentOnCamera(false, rotation, mirror)
+                currentOnCamera(false, rotation, mirror, fps)
             }
         }
+    }
+
+    // Android 9+ revokes camera/microphone access once the app leaves the foreground: after a short
+    // grace period the camera dies with error 3 (ERROR_CAMERA_DISABLED) when the phone sleeps.
+    // A foreground service with the matching type keeps both streamers alive with the screen off.
+    LaunchedEffect(camOn && ready, micOn && ready) {
+        val camActive = camOn && ready
+        val micActive = micOn && ready
+        if (camActive || micActive) MediaForegroundService.start(context.applicationContext, camActive, micActive)
+        else MediaForegroundService.stop(context.applicationContext)
+    }
+    DisposableEffect(Unit) {
+        // Leaving the page (or the app) stops the streamers anyway; drop the notification with them.
+        onDispose { MediaForegroundService.stop(context.applicationContext) }
     }
 
     Column(

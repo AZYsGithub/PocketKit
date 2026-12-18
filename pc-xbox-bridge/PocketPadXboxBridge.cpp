@@ -1437,8 +1437,11 @@ struct AudioRequest {
 };
 static AudioRequest g_audioRequest;
 
-// Phone -> PC: [enable, rotation 0..3 (quarter turns clockwise), mirror]; resent about once a
+// Phone -> PC: [enable, rotation 0..3 (quarter turns clockwise), mirror, fps]; resent about once a
 // second while the Camera & Mic page streams the phone camera (no request for 4 s closes the viewer).
+// The fps byte lets the viewer pace its display to the actual stream rate; without it ffplay assumes
+// 25 fps for a raw H.264 stream and its queue grows whenever the phone sends faster, so the delay
+// keeps increasing the longer the camera runs.
 static constexpr BYTE V2_TYPE_CAMERA = 0x0A;
 static constexpr int PHONE_CAMERA_PORT = 27192;
 
@@ -1446,6 +1449,7 @@ struct CameraRequest {
     std::atomic<bool> enabled{false};
     std::atomic<int> rotation{0};
     std::atomic<bool> mirror{false};
+    std::atomic<int> fps{30};
     std::atomic<ULONGLONG> lastMs{0};
 };
 static CameraRequest g_cameraRequest;
@@ -1512,6 +1516,8 @@ static void dispatchV2Payload(
             if (len >= 1) {
                 g_cameraRequest.rotation.store(len >= 2 ? static_cast<int>(payload[1]) : 0);
                 g_cameraRequest.mirror.store(len >= 3 && payload[2] != 0);
+                const int streamFps = len >= 4 ? static_cast<int>(payload[3]) : 30;
+                g_cameraRequest.fps.store(streamFps >= 5 && streamFps <= 120 ? streamFps : 30);
                 g_cameraRequest.lastMs.store(GetTickCount64());
                 g_cameraRequest.enabled.store(payload[0] != 0);
             }
@@ -2167,6 +2173,7 @@ public:
                           (now - g_cameraRequest.lastMs.load()) < 4000 && !phoneIp.empty();
         const int rotation = std::clamp(g_cameraRequest.rotation.load(), 0, 3);
         const bool mirror = g_cameraRequest.mirror.load();
+        const int fps = std::clamp(g_cameraRequest.fps.load(), 5, 120);
 
         if (!want) {
             if (process_ != nullptr) {
@@ -2179,8 +2186,8 @@ public:
         }
 
         if (process_ != nullptr) {
-            if (rotation != rotation_ || mirror != mirror_) {
-                stop();  // orientation changed: reopen below
+            if (rotation != rotation_ || mirror != mirror_ || fps != fps_) {
+                stop();  // orientation or stream rate changed: reopen below
             } else if (WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
                 return;
             } else {
@@ -2193,7 +2200,7 @@ public:
         if (now < retryNotBeforeMs_) {
             return;
         }
-        launch(phoneIp, rotation, mirror, now);
+        launch(phoneIp, rotation, mirror, fps, now);
     }
 
     void stop() {
@@ -2206,30 +2213,31 @@ public:
     }
 
 private:
-    void launch(const std::string& phoneIp, int rotation, bool mirror, ULONGLONG now) {
+    void launch(const std::string& phoneIp, int rotation, bool mirror, int fps, ULONGLONG now) {
         const std::wstring dir = bridgeExeDirectory();
         std::wstring ffplay = dir + L"ffplay.exe";
         if (GetFileAttributesW(ffplay.c_str()) == INVALID_FILE_ATTRIBUTES) {
             ffplay = L"ffplay.exe";  // fall back to PATH
         }
 
-        std::wstring filters;
+        // setpts re-times the picture to the phone's real frame rate. Raw H.264 carries no timing,
+        // so ffplay would pace it at 25 fps and queue up every extra frame, making the delay grow
+        // the longer the camera runs.
+        std::wstring filters = L"setpts=N/(" + std::to_wstring(fps) + L"*TB)";
         switch (rotation) {
-            case 1: filters = L"transpose=1"; break;
-            case 2: filters = L"hflip,vflip"; break;
-            case 3: filters = L"transpose=2"; break;
+            case 1: filters += L",transpose=1"; break;
+            case 2: filters += L",hflip,vflip"; break;
+            case 3: filters += L",transpose=2"; break;
             default: break;
         }
         if (mirror) {
-            filters += filters.empty() ? L"hflip" : L",hflip";
+            filters += L",hflip";
         }
 
         const std::wstring ip(phoneIp.begin(), phoneIp.end());
         std::wstring cmd = L"\"" + ffplay + L"\" -hide_banner -loglevel warning -window_title \"PocketKit Camera\"";
         cmd += L" -fflags nobuffer -flags low_delay -framedrop -probesize 32 -analyzeduration 0 -f h264";
-        if (!filters.empty()) {
-            cmd += L" -vf \"" + filters + L"\"";
-        }
+        cmd += L" -vf \"" + filters + L"\"";
         cmd += L" tcp://" + ip + L":" + std::to_wstring(PHONE_CAMERA_PORT);
 
         STARTUPINFOW si{};
@@ -2247,6 +2255,7 @@ private:
         CloseHandle(pi.hThread);
         process_ = pi.hProcess;
         rotation_ = rotation;
+        fps_ = fps;
         mirror_ = mirror;
         std::printf("[CAMERA] Opening the phone camera window...\n");
         std::fflush(stdout);
@@ -2254,6 +2263,7 @@ private:
 
     HANDLE process_ = nullptr;
     int rotation_ = -1;
+    int fps_ = -1;
     bool mirror_ = false;
     ULONGLONG retryNotBeforeMs_ = 0;
 };

@@ -1097,11 +1097,12 @@ class KeyboardViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Asks the PC bridge to open (or close) the phone camera viewer window. */
-    fun sendCameraRequest(enable: Boolean, rotation: Int, mirror: Boolean) {
+    fun sendCameraRequest(enable: Boolean, rotation: Int, mirror: Boolean, fps: Int) {
         val payload = byteArrayOf(
             if (enable) 1 else 0,
             rotation.coerceIn(0, 3).toByte(),
-            if (mirror) 1 else 0
+            if (mirror) 1 else 0,
+            fps.coerceIn(5, 120).toByte()
         )
         displayRequestExecutor.execute {
             try {

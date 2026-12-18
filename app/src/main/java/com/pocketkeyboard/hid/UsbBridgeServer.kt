@@ -238,10 +238,10 @@ class UsbBridgeServer(
         sendFrame(TYPE_AUDIO, report, 1)
     }
 
-    /** `[enable, rotation 0..3, mirror]`: asks the bridge to open a viewer window for the phone camera stream. */
+    /** `[enable, rotation 0..3, mirror, fps]`: asks the bridge to open a viewer window for the phone camera stream. */
     fun sendCameraRequest(report: ByteArray) {
         if (report.isEmpty()) return
-        sendFrame(TYPE_CAMERA, report, minOf(report.size, 3))
+        sendFrame(TYPE_CAMERA, report, minOf(report.size, 4))
     }
 
     /**
